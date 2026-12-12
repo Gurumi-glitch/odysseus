@@ -146,7 +146,7 @@ function initAll() {
   initSttSettings({ restricted: _access.restricted });
   initSearchSettings();
   initResearchSettings({ catalog: _catalog, cards: _cards });
-  initClassifierModel({ catalog: _catalog });
+  initClassifierModel({ catalog: _catalog, resolveAccess: _access.resolve });
   initResearchSearchSettings();
   initAgentSettings();
   initAppearance(modalEl, { canManage: _access.canManage });

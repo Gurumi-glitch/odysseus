@@ -10,11 +10,14 @@ import { postSettings as _postSettings } from './api.js';
 // Global classifier_endpoint_id + classifier_model. Both empty means the
 // chat's own model judges; an endpoint without a model resolves to nothing
 // on the server, so the status says to pick one.
-export async function initClassifierModel({ catalog }) {
+export async function initClassifierModel({ catalog, resolveAccess }) {
   var epSel = el('set-classifierEndpoint');
   var modelSel = el('set-classifierModel');
   var msg = el('set-classifierMsg');
   if (!epSel || !modelSel) return;
+  // The endpoint list is admin-only: ask nothing until access says so.
+  var access = await resolveAccess().catch(function() { return null; });
+  if (!access || !access.canManage) return;
   var endpoints = [];
 
   try {
