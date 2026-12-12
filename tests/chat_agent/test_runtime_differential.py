@@ -48,8 +48,28 @@ APPROVED = {
     ("tool_start", "tool_call_id"): "new runtime sends call_id instead (spec #44); no UI reader",
     ("tool_output", "tool_call_id"): "new runtime sends call_id instead (spec #44); no UI reader",
     ("tool_output", "action_receipt"): "dropped by the result_events port; no UI reader",
+    ("tool_output", "ask_user"): "legacy repeats the card on tool_output; chat.js reads the ask_user event, "
+                                 "which the new runtime sends, and the card is saved on the tool event (#139)",
 }
-KNOWN_GAPS = {}
+KNOWN_GAPS = {
+    ("final_response", "render_owner"): "legacy ends its turn at the question and marks that reply as "
+                                        "replacing the turn; the new runtime's reply comes after the answer. "
+                                        "chatRenderer.js and chat.js read it to replace the streamed turn (#139)",
+    ("final_response", "replacement_scope"): "same as final_response.render_owner (#139)",
+}
+
+def _sse_reasoning_tool_call(reasoning, call):
+    """A scripted round whose `reasoning` delta comes before one tool call."""
+    name, arguments = call
+    chunks = [
+        {"choices": [{"delta": {"reasoning": reasoning}}]},
+        {"choices": [{"delta": {"tool_calls": [{
+            "index": 0, "id": "call_0", "type": "function",
+            "function": {"name": name, "arguments": json.dumps(arguments)},
+        }]}}]},
+    ]
+    return ("\n\n".join(["data: " + json.dumps(c) for c in chunks] + ["data: [DONE]"]) + "\n\n").encode()
+
 
 SCENARIOS = {
     "text_reply": {
@@ -78,6 +98,31 @@ SCENARIOS = {
             _sse_events(["Found it."]),
         ],
         "results": {"web_search": {"output": "Odysseus 2.0 shipped.", "exit_code": 0}},
+    },
+    "reasoning_tool": {
+        "request": {"allow_web_search": "true"},
+        "rounds": [
+            _sse_reasoning_tool_call("Need to search.", ("web_search", {"query": "odysseus release"})),
+            _sse_events(["Found it."]),
+        ],
+        "results": {"web_search": {"output": "Odysseus 2.0 shipped.", "exit_code": 0}},
+    },
+    "ask_user_plus_tool": {
+        "request": {"interactive": "false"},
+        "rounds": [
+            _sse_tool_calls(
+                ("manage_notes", {"action": "add", "title": "Groceries", "content": "milk"}),
+                ("ask_user", {"question": "Which list?", "options": [{"label": "Work"}, {"label": "Home"}]}),
+            ),
+            _sse_events(["Noted."]),
+        ],
+        "results": {
+            "manage_notes": {"output": "saved", "exit_code": 0},
+            "ask_user": {
+                "output": "", "exit_code": 0,
+                "ask_user": {"question": "Which list?", "options": [{"label": "Work"}, {"label": "Home"}]},
+            },
+        },
     },
 }
 

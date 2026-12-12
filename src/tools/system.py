@@ -487,6 +487,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 return {"response": f"No scheduled tasks found{suffix}.", "exit_code": 0}
 
             lines = [f"Found {len(tasks)} tasks:"]
+            task_rows = []
             for idx, t in enumerate(tasks, 1):
                 bits = [t.status or "unknown"]
                 if t.schedule:
@@ -498,10 +499,13 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 if t.next_run:
                     bits.append(f"next {t.next_run.isoformat()}Z")
                 detail = ", ".join(bits)
+                task_rows.append({
+                    "name": t.name, "id": t.id, "status": bits[0], "details": detail,
+                })
                 if t.prompt:
                     detail = f"{detail}; prompt: {t.prompt}"
                 lines.append(f"{idx}. {t.name} ({t.id}) — {detail}")
-            return {"response": "\n".join(lines), "exit_code": 0}
+            return {"response": "\n".join(lines), "task_rows": task_rows, "exit_code": 0}
 
         elif action == "create":
             args = _task_structured_schedule(args)
@@ -926,9 +930,34 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
         return {"output": "\n".join(lines), "endpoints": rows, "exit_code": 0}
 
     # action == "call"
-    path = args.get("path") or ""
-    if not path:
+    import posixpath
+    from urllib.parse import unquote
+
+    raw_path = args.get("path") or ""
+    if not isinstance(raw_path, str) or not raw_path.strip():
         return {"error": "path is required (e.g. '/api/cookbook/gpus')", "exit_code": 1}
+    raw_path = raw_path.strip()
+    # Reject query/fragment smuggling, backslashes, and control characters in path.
+    if any(ch in raw_path for ch in ("?", "#", "\\")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_path):
+        return {"error": f"Invalid app_api path: {raw_path}", "exit_code": 1}
+    # Iteratively percent-decode to detect single/double-encoded traversal or slashes.
+    decoded = raw_path
+    for _ in range(3):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if any(ch in decoded for ch in ("?", "#", "\\")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        return {"error": f"Invalid encoded app_api path: {raw_path}", "exit_code": 1}
+    if not decoded.startswith("/"):
+        decoded = "/" + decoded
+    # Reject explicit dot-segments (.. or .) before collapsing slashes.
+    raw_segments = [seg for seg in decoded.split("/") if seg]
+    if any(seg in (".", "..") for seg in raw_segments):
+        return {"error": f"Path traversal is not allowed via app_api: {raw_path}", "exit_code": 1}
+    # Collapse repeated slashes (including POSIX-preserved leading '//') before normpath.
+    collapsed = "/" + "/".join(raw_segments)
+    path = posixpath.normpath(collapsed)
     if not path.startswith("/"):
         path = "/" + path
     try:

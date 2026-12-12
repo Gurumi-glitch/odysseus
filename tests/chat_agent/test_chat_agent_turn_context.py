@@ -103,7 +103,14 @@ def saved_settings(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_open_email_reply_turn_carries_the_email_and_my_email_style(harness, saved_settings):
+def _add_email_account(db, account_id, owner):
+    with db() as session:
+        session.add(database.EmailAccount(id=account_id, owner=owner, name=account_id))
+        session.commit()
+
+
+async def test_open_email_reply_turn_carries_the_email_and_my_email_style(harness, db, saved_settings):
+    _add_email_account(db, "work", "alice")
     saved_settings.update({
         "email_writing_style": "Global style",
         "email_writing_styles_by_account": {"work": "Hiya NAME,\n...\nBest,\nAlice"},
@@ -125,6 +132,22 @@ async def test_open_email_reply_turn_carries_the_email_and_my_email_style(harnes
     assert current.index("Hiya NAME") < current.index("draft a reply")
     assert turn_context.WRITING_RULES in payload["messages"][0]["content"]
     assert "Hiya NAME" not in payload["messages"][0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_another_owners_email_style_stays_out_of_the_turn(harness, db, saved_settings):
+    _add_email_account(db, "work", "bob")
+    saved_settings["email_writing_styles_by_account"] = {"work": "Hiya NAME"}
+    harness.provider_rounds = [_sse_events(["Drafted."])]
+    harness.context.current = {"role": "user", "content": "draft a reply"}
+
+    await harness.send(_Request(
+        "agent", message="draft a reply",
+        active_email_uid="4242", active_email_folder="INBOX", active_email_account="work",
+    ))
+
+    [payload] = harness.captured["provider_requests"]
+    assert "Hiya NAME" not in _current_message(payload)
 
 
 @pytest.mark.asyncio

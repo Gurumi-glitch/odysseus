@@ -8,6 +8,7 @@ The legacy message sanitizer is deliberately not used: it drops
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
 
@@ -15,9 +16,12 @@ from src.chat_agent.providers import (
     OFF_EFFORT,
     Endpoint,
     ProviderError,
-    RoundEnd,
     ReasoningDelta,
+    RoundEnd,
     RoundEvent,
+    STOP_ERROR,
+    STOP_NORMAL,
+    STOP_REFUSED,
     TextDelta,
     Usage,
     provider_key,
@@ -26,21 +30,13 @@ from src.chat_agent.providers import (
     wire_effort,
 )
 
-# Each helper below is module-level in llm_core and relied on as:
-#   _detect_provider: endpoint URL -> provider key ("openrouter", "openai", ...);
-#   _normalize_openai_chat_url: base URL -> its /chat/completions URL;
-#   _provider_headers: session headers + provider-required headers;
-#   _omit_temperature / _uses_max_completion_tokens: per-model payload rules;
-#   _get_http_client: the shared AsyncClient (connection reuse, TLS overrides);
-#   _stream_timeout: streaming httpx.Timeout from a read timeout in seconds;
-#   _format_upstream_error: HTTP status + body -> user-readable sentence;
-#   _host_match: the URL's hostname is the domain or a subdomain of it.
 from src.llm_core import (
     LLMConfig,
     _detect_provider,
     _format_upstream_error,
     _get_http_client,
     _host_match,
+    _normalize_mistral_content,
     _normalize_openai_chat_url,
     _omit_temperature,
     _provider_headers,
@@ -48,17 +44,31 @@ from src.llm_core import (
     _uses_max_completion_tokens,
 )
 
-# Relied on: apply_sampling writes only the per-model sampling fields this
-# URL's provider format carries (never temperature), in place; no entry is a no-op.
 from src import model_customization
 
+logger = logging.getLogger(__name__)
+
 # The fields reasoning comes back on and must go back on, unchanged: OpenRouter
-# reasoning_details (in order) and the reasoning_content of DeepSeek-style servers.
-_REASONING_FIELDS = ("reasoning_details", "reasoning_content")
-# Legacy stream_llm sends stream_options to every Chat Completions provider
-# except these two (llm_core, "Improve OpenRouter and Groq provider requests");
-# OpenRouter reports usage in its last chunk without it.
+# reasoning_details (in order), DeepSeek-style reasoning_content, and the plain
+# reasoning of vLLM, Ollama and Groq.
+# Groq accepts "reasoning" on assistant messages (groq-python
+# ChatCompletionAssistantMessageParam).
+_REASONING_FIELDS = ("reasoning_details", "reasoning_content", "reasoning")
+# Providers that get no stream_options: OpenRouter reports usage in its last
+# chunk without it.
 _NO_STREAM_OPTIONS = frozenset({"openrouter", "groq"})
+# Provider keys whose host documents thinking.type as the on/off control.
+_THINKING_SWITCH_PROVIDERS = frozenset({"moonshot", "kimi-code"})
+
+
+def _documents_thinking_switch(url: str, provider: str) -> bool:
+    """Hosts whose docs turn thinking off with ``thinking.type``: DeepSeek,
+    Z.ai and Moonshot/Kimi. Z.ai's Coding Plan would map effort ``none`` to
+    ``low``."""
+    return (
+        provider in _THINKING_SWITCH_PROVIDERS
+        or _host_match(url, "deepseek.com", "z.ai", "bigmodel.cn")
+    )
 
 
 def build_payload(
@@ -92,8 +102,7 @@ def build_payload(
         effort = wire_effort(thinking)
         if provider == "openrouter":
             payload["reasoning"] = {"effort": effort}
-        elif effort == OFF_EFFORT and _host_match(endpoint.url, "deepseek.com"):
-            # DeepSeek turns thinking off on its own axis, not with an effort.
+        elif effort == OFF_EFFORT and _documents_thinking_switch(endpoint.url, provider):
             payload["thinking"] = {"type": "disabled"}
         else:
             payload["reasoning_effort"] = effort
@@ -115,6 +124,9 @@ def _messages(conversation: List[Dict[str, Any]], provider: str, model: str) -> 
 
 
 def _assistant_message(blocks: List[Dict[str, Any]], provider: str, model: str) -> Dict[str, Any]:
+    """One round's blocks as an assistant message, with the reasoning fields
+    this provider and model produced. Mistral gets a chunk list holding its
+    ThinkChunk (docs.mistral.ai/inference/conversations/reasoning)."""
     text = "".join(block["text"] for block in blocks if block["type"] == "text")
     tool_calls = [
         {"id": block["call_id"], "type": "function",
@@ -127,6 +139,11 @@ def _assistant_message(blocks: List[Dict[str, Any]], provider: str, model: str) 
     for block in blocks:
         if block["type"] == "reasoning" and replays_reasoning(block, provider, model):
             message.update({field: block[field] for field in _REASONING_FIELDS if field in block})
+            if provider == "mistral" and block.get("text"):
+                message["content"] = [
+                    {"type": "thinking", "thinking": [{"type": "text", "text": block["text"]}]},
+                    *([{"type": "text", "text": text}] if text else []),
+                ]
     return message
 
 
@@ -138,6 +155,30 @@ def _request_headers(endpoint: Endpoint, messages: List[Dict[str, Any]]) -> Dict
         from src.copilot import apply_request_headers
         apply_request_headers(headers, messages)
     return headers
+
+
+# Provider finish reasons by outcome; one table serves every host. "length"
+# (the output limit) counts as normal here and is handled apart.
+_NORMAL_FINISH = frozenset({"stop", "tool_calls", "function_call", "length"})
+_REFUSED_FINISH = frozenset({"sensitive", "content_filter"})
+_ERROR_FINISH = frozenset({
+    "network_error", "error", "aborted", "insufficient_system_resource", "model_context_window_exceeded",
+})
+# Unknown finish reasons already logged by this process: one warning per value.
+_logged_unknown_finish: set = set()
+
+
+def _classify_stop(finish_reason: Optional[str]) -> str:
+    """Normal, refused or error for a round's raw finish reason. An unknown
+    non-null reason counts as normal and is logged the first time it is seen."""
+    if finish_reason in _REFUSED_FINISH:
+        return STOP_REFUSED
+    if finish_reason in _ERROR_FINISH:
+        return STOP_ERROR
+    if finish_reason and finish_reason not in _NORMAL_FINISH and finish_reason not in _logged_unknown_finish:
+        _logged_unknown_finish.add(finish_reason)
+        logger.warning("Unknown finish_reason %r treated as a normal stop", finish_reason)
+    return STOP_NORMAL
 
 
 async def stream_round(
@@ -169,11 +210,12 @@ async def stream_round(
             return
         details: List[Any] = []
         reasoning_content = ""
+        reasoning_field = ""
         streamed = _RoundText()
         # Tool calls stream as fragments keyed by index; complete at stream end.
         calls: Dict[int, Dict[str, str]] = {}
         usage = None
-        output_limit = False
+        finish_reason = None
         async for line in response.aiter_lines():
             # SSE allows "data:value" without the space.
             if not line.startswith("data:"):
@@ -192,30 +234,37 @@ async def stream_round(
                 usage = _usage(chunk["usage"])
             for choice in chunk.get("choices") or ():
                 delta = choice.get("delta") or {}
-                output_limit = output_limit or choice.get("finish_reason") == "length"
+                finish_reason = choice.get("finish_reason") or finish_reason
                 # OpenRouter: "the complete reasoning sequence is built by
                 # concatenating all chunks in order".
                 details.extend(delta.get("reasoning_details") or ())
                 reasoning_content += delta.get("reasoning_content") or ""
+                reasoning_field += delta.get("reasoning") or ""
                 # vLLM >= 0.20 and OpenRouter send readable reasoning as
                 # "reasoning"; read one field so a server sending both isn't doubled.
                 reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                 for event in streamed.feed_thinking(reasoning or ""):
                     yield event
-                if delta.get("content"):
-                    for event in streamed.feed(delta["content"]):
+                answer, chunk_thinking = _normalize_mistral_content(delta.get("content"))
+                for event in streamed.feed_thinking(chunk_thinking):
+                    yield event
+                if answer:
+                    for event in streamed.feed(answer):
                         yield event
                 for fragment in delta.get("tool_calls") or ():
                     _merge_tool_call(calls, fragment)
         for event in streamed.flush():
             yield event
-        blocks = _blocks(endpoint, streamed.text, details, reasoning_content, streamed.thinking)
+        blocks = _blocks(
+            endpoint, streamed.text, details, reasoning_content, reasoning_field, streamed.thinking,
+        )
         blocks += [
             {"type": "tool_call", "call_id": call["call_id"] or f"call_{uuid.uuid4().hex}",
              "name": call["name"], "arguments": call["arguments"]}
             for _, call in sorted(calls.items())
         ]
-        yield RoundEnd(blocks, usage, output_limit)
+        stop = _classify_stop(finish_reason)
+        yield RoundEnd(blocks, usage, finish_reason == "length", stop, finish_reason if stop != STOP_NORMAL else None)
 
 
 # Inline thinking (spec #89): only these tags, only when they open a round's
@@ -299,13 +348,18 @@ def _merge_tool_call(calls: Dict[int, Dict[str, str]], fragment: Dict[str, Any])
 
 
 def _blocks(
-    endpoint: Endpoint, text: str, details: List[Any], reasoning_content: str, thinking: str,
+    endpoint: Endpoint, text: str, details: List[Any], reasoning_content: str, reasoning_field: str,
+    thinking: str,
 ) -> List[Dict[str, Any]]:
+    """The round's blocks. ``reasoning`` is kept for replay only when neither
+    ``reasoning_details`` nor ``reasoning_content`` carried the same reasoning
+    (OpenRouter sends ``reasoning`` beside ``reasoning_details``)."""
     blocks: List[Dict[str, Any]] = []
     reasoning = {
         field: value
         for field, value in (
-            ("reasoning_details", details), ("reasoning_content", reasoning_content), ("text", thinking),
+            ("reasoning_details", details), ("reasoning_content", reasoning_content),
+            ("reasoning", "" if details or reasoning_content else reasoning_field), ("text", thinking),
         )
         if value
     }

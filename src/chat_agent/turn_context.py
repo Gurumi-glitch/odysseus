@@ -43,9 +43,12 @@ from src.chat_agent import transcript
 # Relies on: an untrusted message with the reader's uid, folder, account,
 # subject, sender and body preview; None without a uid.
 from src.clean_agent_preview import active_email_context_message
-# Relies on: the account's saved email style, else the global one, as an
-# untrusted message; None when neither is set.
+# Relies on: the style of an account the owner may use (the global one only
+# for an admin or the local operator), as an untrusted message; else None.
 from src.email_task_intent import email_style_context
+# Relies on: the owner's own document style; the global one only for an admin
+# or the local operator.
+from src.document_writing_style import document_style_for_owner
 # Relies on: returns "" when no integration is enabled.
 from src.integrations import get_integrations_prompt
 # Relies on: a non-empty upload id only for a document rendered from a PDF
@@ -161,6 +164,7 @@ def system_sections() -> List[str]:
 
 def messages(
     *,
+    owner: str,
     open_items: OpenItems,
     plan_mode: bool,
     workspace: Optional[str],
@@ -177,8 +181,8 @@ def messages(
     parts.append(_backend_runtime_context_message())
     if workspace:
         parts.append(_text(_workspace_coding_rules(workspace).strip()))
-    parts += _document_messages(open_items.document, saved)
-    parts += _email_messages(open_items, saved)
+    parts += _document_messages(open_items.document, saved, owner)
+    parts += _email_messages(open_items, saved, owner)
     parts.append(_recent_email_context(history, current_text))
     if "api_call" not in open_items.denied:
         integrations = get_integrations_prompt()
@@ -203,7 +207,7 @@ def _directives(plan_mode: bool, approved_plan: str, current_text: str) -> List[
     return [_text(build_active_plan_note(approved_plan))]
 
 
-def _document_messages(document: Any, saved: Dict[str, Any]) -> List[Optional[Dict[str, Any]]]:
+def _document_messages(document: Any, saved: Dict[str, Any], owner: str) -> List[Optional[Dict[str, Any]]]:
     if document is None:
         return []
     content = document.current_content or ""
@@ -217,7 +221,7 @@ def _document_messages(document: Any, saved: Dict[str, Any]) -> List[Optional[Di
             "active PDF form", f"{title}\n```\n{content}\n```",
         )]
     numbered = "\n".join(f"{number}\t{line}" for number, line in enumerate(content.split("\n"), 1))
-    style = _document_style(saved)
+    style = document_style_for_owner(owner, settings=saved)
     return [
         _text(DOCUMENT_GUIDANCE if style else f"{DOCUMENT_GUIDANCE}\n{NO_DOCUMENT_STYLE}"),
         untrusted_context_message("active editor document", (
@@ -230,7 +234,7 @@ def _document_messages(document: Any, saved: Dict[str, Any]) -> List[Optional[Di
     ]
 
 
-def _email_messages(open_items: OpenItems, saved: Dict[str, Any]) -> List[Optional[Dict[str, Any]]]:
+def _email_messages(open_items: OpenItems, saved: Dict[str, Any], owner: str) -> List[Optional[Dict[str, Any]]]:
     email = open_items.email or {}
     document = open_items.document
     draft_open = document is not None and document.language == EMAIL_LANGUAGE
@@ -240,7 +244,7 @@ def _email_messages(open_items: OpenItems, saved: Dict[str, Any]) -> List[Option
         denied = ", ".join(sorted(EMAIL_READER_DENIED))
         parts += [_text(OPEN_EMAIL_GUIDANCE.format(denied=denied)), active_email_context_message(email)]
     account = (getattr(document, "source_email_account_id", None) if draft_open else None) or email.get("account") or ""
-    parts.append(email_style_context(saved, account=str(account).strip()))
+    parts.append(email_style_context(saved, account=str(account).strip(), owner=owner))
     return parts
 
 

@@ -3,7 +3,8 @@
 // Seam: initSlashAutocomplete(textarea) in static/js/slashAutocomplete.js,
 // driven through the textarea's input/keydown events and the
 // /api/skills/slash-catalog fetch. The real module is loaded through Node's
-// ESM linker; slashCommands.js is synthetic (its imports need a browser).
+// ESM linker; slashCommands.js is synthetic (its imports need a browser),
+// optionNavigation.js is the real module (it imports nothing).
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -65,6 +66,10 @@ async function loadAutocomplete(catalogs) {
 
   const ac = new vm.SourceTextModule(fs.readFileSync(AC_JS, 'utf8'), { context, identifier: AC_JS });
   await ac.link((specifier) => {
+    if (specifier === './shared/ui/optionNavigation.js') {
+      const file = path.join(JS, 'shared/ui/optionNavigation.js');
+      return new vm.SourceTextModule(fs.readFileSync(file, 'utf8'), { context, identifier: file });
+    }
     assert.equal(specifier.split('?')[0], './slashCommands.js');
     return new vm.SyntheticModule(['COMMANDS', 'LEGACY_ALIASES'], function () {
       this.setExport('COMMANDS', COMMANDS);

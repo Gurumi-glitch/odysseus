@@ -22,8 +22,14 @@ from tests.runtime_evidence_helpers import server_authorized_executor
 
 
 @pytest.fixture(autouse=True)
-def standalone_dispatch_authority(monkeypatch):
+def standalone_dispatch_authority(monkeypatch, tmp_path):
+    import core.auth
     from src import tool_execution
+    # The authority's owner check reads the auth singleton. Tests below swap
+    # AuthManager for a no-argument stub, so a singleton built after that
+    # swap fails; pin an unconfigured one, whichever test runs first.
+    monkeypatch.setattr(core.auth, "_DEFAULT_AUTH_MANAGER",
+                        core.auth.AuthManager(str(tmp_path / "auth.json")))
     monkeypatch.setattr(tool_execution, "execute_tool_block",
                         server_authorized_executor(tool_execution.execute_tool_block))
 

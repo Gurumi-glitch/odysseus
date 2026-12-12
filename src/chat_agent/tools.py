@@ -137,6 +137,29 @@ def schema_name(schema: Dict[str, Any]) -> str:
 EDITOR_ONLY_TOOLS = FAMILY_TOOLS["photo_editor"] - {"generate_image"}
 
 
+ASK_USER = "ask_user"
+# Replaces the legacy description: here the turn waits for the answer.
+ASK_USER_DESCRIPTION = (
+    "Ask the user a question to get a decision or clarification when the task is genuinely "
+    "ambiguous and the answer changes what you do next (e.g. pick between approaches, confirm "
+    "an assumption, choose a target, or request required missing data). The user sees "
+    "clickable option buttons; calling this pauses the turn and their answer comes back as "
+    "the tool result. Make no other tool call in the same round. Other calls in that round "
+    "are not run until the answer arrives; call them again afterwards if still needed. "
+    "For open-ended missing data such as an exact calendar date, include an 'Exact date' "
+    "option and ask the user to type it; do not invent arbitrary choices. Prefer sensible "
+    "defaults over asking; only ask when you truly cannot proceed well without the user's "
+    "input. Do NOT use it to confirm irreversible/destructive actions that have a dedicated "
+    "confirmation flow."
+)
+
+
+def _with_ask_user_description(schema: Dict[str, Any]) -> Dict[str, Any]:
+    """The legacy ask_user schema with this runtime's description."""
+    function = {**schema["function"], "description": ASK_USER_DESCRIPTION}
+    return {**schema, "function": function}
+
+
 def _runtime_schemas() -> List[Dict[str, Any]]:
     return [s for s in FUNCTION_TOOL_SCHEMAS if schema_name(s) not in EDITOR_ONLY_TOOLS]
 
@@ -146,12 +169,17 @@ def upfront_tool_names() -> List[str]:
 
 
 def upfront_schemas(denied: Iterable[str], surface: str) -> List[Dict[str, Any]]:
+    """The upfront schemas for this surface. ask_user keeps its description on
+    the compact surface: the only text saying the answer is the tool result."""
     denied = set(denied)
     schemas = [
         schema for schema in _runtime_schemas()
         if schema_name(schema) not in DEFERRED_TOOLS and schema_name(schema) not in denied
     ]
-    return _apply_tool_surface_to_schemas(schemas, surface)
+    return [
+        _with_ask_user_description(schema) if schema_name(schema) == ASK_USER else schema
+        for schema in _apply_tool_surface_to_schemas(schemas, surface)
+    ]
 
 
 def unavailable_line(names: Iterable[str]) -> str:

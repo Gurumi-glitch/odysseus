@@ -75,12 +75,18 @@ class Usage:
     reasoning_tokens: int
 
 
+STOP_NORMAL, STOP_REFUSED, STOP_ERROR = "normal", "refused", "error"
+
+
 @dataclass(frozen=True)
 class RoundEnd:
     blocks: List[Dict[str, Any]]
     usage: Optional[Usage]
     # The provider stopped the round at its output limit (finish_reason=length).
     output_limit: bool = False
+    stop: str = STOP_NORMAL
+    # The provider's raw value, set only when ``stop`` is not STOP_NORMAL.
+    finish_reason: Optional[str] = None
 
 
 RoundEvent = Union[TextDelta, ReasoningDelta, ProviderError, RoundEnd]

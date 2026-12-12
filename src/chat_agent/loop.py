@@ -45,6 +45,9 @@ from src.chat_agent.providers import (
     ReasoningDelta,
     RoundEnd,
     RoundEvent,
+    STOP_ERROR,
+    STOP_NORMAL,
+    STOP_REFUSED,
     TextDelta,
     chat_completions,
     provider_key,
@@ -72,6 +75,8 @@ logger = logging.getLogger(__name__)
 
 TOOL_CALL_CAP_REASON = "Not run: this message reached its tool-call limit."
 ASK_EXPIRED_REASON = "Not run: the user did not answer the request in time."
+ASK_HELD_REASON = "Not run: waiting for the user's answer to ask_user; call it again if still needed"
+ASK_NOT_SHOWN_REASON = "Not run: ask_user in this round was not asked; call it again if still needed"
 FINISH_REASON = "Not run: the user asked to finish with the results so far."
 REPEAT_STOP_REASON = (
     f"Not run: this exact call was repeated {repeat_guard.STOP_STREAK} times in a row, "
@@ -97,6 +102,8 @@ OUTPUT_LIMIT_TOOL_CALL = (
     "Stopped: {model} reached the output limit in the middle of a tool call; the call was not run."
 )
 OUTPUT_LIMIT_NOTICE = "stopped at output limit"
+PROVIDER_STOP = "Stopped: {model} stopped the answer: the provider {what} (finish_reason: {finish_reason})."
+PROVIDER_STOP_WHAT = {STOP_REFUSED: "refused it", STOP_ERROR: "failed"}
 # With no fallback configured, one retry on these (the legacy foreground
 # availability retry, spec #44 Providers).
 SINGLE_CANDIDATE_RETRY_STATUSES = frozenset({502, 503, 504, 529})
@@ -122,7 +129,7 @@ class Fallback:
 
 @dataclass(frozen=True)
 class LevelRefused:
-    """The thinking level was refused; the round is re-sent without one."""
+    """The thinking level was refused; the round answered without one."""
 
     event: Dict[str, Any]
 
@@ -283,6 +290,7 @@ async def _round_with_fallback(
             candidate.endpoint.url, candidate.endpoint.model, candidate.endpoint.headers,
         )).to_send(level)
         retry_left = len(candidates) == 1
+        resent_without_level = False
         while True:
             failure = None
             committed = False
@@ -298,6 +306,8 @@ async def _round_with_fallback(
                             held.append(event)
                             continue
                         committed = True
+                        if resent_without_level:
+                            yield _learn_refused_level(candidate, level)
                         if index != start:
                             turn.stick_route(candidate)
                             yield Fallback(candidate, request, _fallback_event(
@@ -308,16 +318,13 @@ async def _round_with_fallback(
                     yield event
             if failure is None:
                 return
-            if thinking is not None and capabilities.is_effort_rejection(failure.status, failure.message):
-                # The level failed, not the model: re-send once on this
-                # candidate at the server's default, before any fallback (#80).
-                capabilities.learn_unsupported_level(candidate.endpoint.url, candidate.endpoint.model, level)
+            if (thinking is not None
+                    and failure.status in capabilities.LEVEL_REFUSAL_STATUSES):
+                # If a re-send without the level answers, the level was the cause.
+                resent_without_level = True
                 thinking = None
-                yield LevelRefused({
-                    "type": "thinking_level_refused", "level": level,
-                    "message": capabilities.LEVEL_REFUSED.format(model=candidate.endpoint.model, level=level),
-                })
                 continue
+            resent_without_level = False
             if retry_left and failure.status in SINGLE_CANDIDATE_RETRY_STATUSES:
                 retry_left = False
                 logger.warning("chat_agent: retrying %s after pre-output HTTP %s",
@@ -338,6 +345,18 @@ async def _round_with_fallback(
                        candidate.endpoint.model, failure.status)
         reason = reason or failure.message
         failures.append({"candidate_index": index, "model": candidate.endpoint.model, "status": failure.status})
+
+
+def _learn_refused_level(candidate: Candidate, level: str) -> LevelRefused:
+    """Keep ``level`` as refused by the candidate's model; return the notice."""
+    endpoint = candidate.endpoint
+    capabilities.learn_unsupported_level(endpoint.url, endpoint.model, level)
+    return LevelRefused({
+        "type": "thinking_level_refused", "level": level,
+        "message": capabilities.LEVEL_REFUSED.format(
+            model=endpoint.model, level=level,
+        ),
+    })
 
 
 def _fallback_event(
@@ -576,6 +595,8 @@ async def run_chat_agent_turn(turn: ChatAgentTurn) -> AsyncGenerator[str, None]:
             if end.output_limit:
                 failure = _output_limit(record, round_record, calls, endpoint.model)
                 saved = failure is not None
+            elif end.stop != STOP_NORMAL:
+                failure, saved = _provider_stop(round_record, end, endpoint.model), True
             record.rounds.append(round_record)
             usage.add_round(len(record.rounds), end, conversation)
             writer.checkpoint()
@@ -599,7 +620,10 @@ async def run_chat_agent_turn(turn: ChatAgentTurn) -> AsyncGenerator[str, None]:
             conversation.append({"role": "assistant", "blocks": end.blocks})
             results = round_record["results"] = []
             round_outcomes = []
-            for call in calls:
+            asked = next((call for call in calls if call["name"] == tools.ASK_USER), None)
+            question_shown = False
+            for call in sorted(calls, key=lambda call: call is not asked):
+                held = asked is not None and call is not asked
                 # tool_search and load_skill are the runtime's own tools: they
                 # are answered here, never converted for the legacy executor.
                 own_tool = call["name"] in (tools.TOOL_SEARCH, tools.LOAD_SKILL) and call["name"] in offered
@@ -617,14 +641,21 @@ async def run_chat_agent_turn(turn: ChatAgentTurn) -> AsyncGenerator[str, None]:
                 reminder = None
                 # The last card this call raised, stored on its tool event.
                 ask = None
-                if record.stop_reason is None and agent_runs.should_finish(turn.session_id):
+                if not held and record.stop_reason is None and agent_runs.should_finish(turn.session_id):
                     record.stop_reason = transcript.STOP_INTERRUPTED
-                if record.stop_reason is None and caps.max_tool_calls and tool_calls_used >= caps.max_tool_calls:
+                if (not held and record.stop_reason is None and caps.max_tool_calls
+                        and tool_calls_used >= caps.max_tool_calls):
                     record.stop_reason = transcript.STOP_BUDGET
                 if record.stop_reason is not None:
                     # Every call still gets a result, so the round replays
                     # as a complete call/result pair.
                     decision = permissions.Decision(permissions.DENY, _NOT_RUN_REASONS[record.stop_reason])
+                elif held:
+                    decision = permissions.Decision(
+                        permissions.DENY,
+                        ASK_HELD_REASON if question_shown
+                        else ASK_NOT_SHOWN_REASON,
+                    )
                 else:
                     tool_calls_used += 1
                     signal = guard.observe(call["name"], call["arguments"])
@@ -693,6 +724,7 @@ async def run_chat_agent_turn(turn: ChatAgentTurn) -> AsyncGenerator[str, None]:
                         provenance = provenance.after(block.tool_type, block.content)
                     question = outcome.result.get("ask_user") if outcome.ok else None
                     if question:
+                        question_shown = True
                         ask = _Ask(turn, asks.question_card(turn.session_id, question), turn_metrics)
                         hold_ask(call, block.tool_type, block.content, ask.card)
                         async for event in ask.events():
@@ -730,10 +762,13 @@ async def run_chat_agent_turn(turn: ChatAgentTurn) -> AsyncGenerator[str, None]:
                     # The reminder is for the model only; the tool card keeps the output.
                     envelope["content"] += reminder
                 results.append(envelope)
-                conversation.append({"role": "tool", **envelope})
                 # Per call, not per round: a restart must not mark a call
                 # that already ran as cancelled (it would replay as not run).
                 writer.checkpoint()
+            # ask_user ran first; results go back in the assistant's call order.
+            call_order = {call["call_id"]: index for index, call in enumerate(calls)}
+            results.sort(key=lambda result: call_order[result["call_id"]])
+            conversation.extend({"role": "tool", **result} for result in results)
             conversation = [message for message in conversation if message is not visual]
             visual = tools.visual_evidence([o.result for o in round_outcomes], endpoint.model)
             if visual is not None:
@@ -836,6 +871,16 @@ def _output_limit(
         return ProviderError(502, OUTPUT_LIMIT_THINKING.format(model=model))
     record.notice = OUTPUT_LIMIT_NOTICE
     return None
+
+
+def _provider_stop(round_record: Dict[str, Any], end: RoundEnd, model: str) -> ProviderError:
+    """The error that ends a turn whose round the provider refused or failed.
+    The round's calls are not run and not kept (a call with no result would
+    not replay); the streamed text stays."""
+    round_record["blocks"] = [b for b in round_record["blocks"] if b["type"] != "tool_call"]
+    return ProviderError(502, PROVIDER_STOP.format(
+        model=model, what=PROVIDER_STOP_WHAT[end.stop], finish_reason=end.finish_reason,
+    ))
 
 
 def _without_text(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

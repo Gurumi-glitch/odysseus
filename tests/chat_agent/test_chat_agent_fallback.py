@@ -61,7 +61,8 @@ class _RecordingDb:
         self.commits = 0
 
     def query(self, *args, **kwargs):
-        return _RowQuery(self.row)
+        # A column read is the note scope (core.note_agent_scope): this chat has none.
+        return _RowQuery(self.row if len(args) == 1 else None)
 
     def commit(self):
         self.commits += 1
