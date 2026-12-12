@@ -33,7 +33,7 @@ before(async () => {
     if (pathname === '/') { res.setHeader('content-type', 'text/html'); res.end(PAGE); return; }
     try {
       const body = await readFile(path.join(ROOT, pathname));
-      res.setHeader('content-type', pathname.endsWith('.js') ? 'text/javascript' : 'text/plain');
+      res.setHeader('content-type', /\.m?js$/.test(pathname) ? 'text/javascript' : 'text/plain');
       res.end(body);
     } catch { res.statusCode = 404; res.end(); }
   });

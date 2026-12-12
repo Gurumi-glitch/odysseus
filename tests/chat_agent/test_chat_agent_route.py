@@ -41,6 +41,9 @@ class _EmptyQuery:
     def all(self):
         return []
 
+    def distinct(self):
+        return iter(self.all())
+
 
 class _EmptyDb:
     def query(self, *args, **kwargs):
@@ -381,7 +384,7 @@ async def test_new_runtime_gets_the_notes_selected_as_context(harness, monkeypat
     # answered without them.
     from core.database import Note
 
-    note = SimpleNamespace(title="Groceries", note_type="checklist", content="",
+    note = SimpleNamespace(id="n1", title="Groceries", note_type="checklist", content="",
                            items=json.dumps([{"text": "oat milk", "done": False}]))
 
     class _NotesQuery(_EmptyQuery):
