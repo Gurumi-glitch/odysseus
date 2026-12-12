@@ -5,7 +5,7 @@ import json
 import re
 import uuid
 from datetime import datetime, date, timedelta, timezone
-from typing import Optional, List
+from typing import Optional, List, Any
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile, File
@@ -15,6 +15,9 @@ from sqlalchemy.exc import IntegrityError
 from dateutil.rrule import rrulestr
 
 from core.database import SessionLocal, CalendarCal, CalendarDeletedEvent, CalendarEvent, Note
+from core.notes_markdown import items_to_markdown
+from core.notes_sharing import delete_note_shares
+from core.note_versions import delete_note_versions
 from src.auth_helpers import effective_user, require_user
 from src.upload_limits import read_upload_limited, ICS_MAX_BYTES
 from src.upload_handler import reserve_upload_references
@@ -435,8 +438,8 @@ def parse_due_for_user(s: str) -> str:
     lower = s.lower().strip()
 
     def _parse_time(t):
-        t = _re.sub(r'\b([ap])(?:\s*\.)?\s*m\.?\b', r'\1m', t.strip(), flags=_re.IGNORECASE)
-        m = _re.match(r'^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*$', t, _re.IGNORECASE)
+        t = _re.sub(r'\b([ap])(?:\s*\.)?\s*m\.?\b', r'\1m', t.strip(), flags=_re.IGNORECASE).strip()
+        m = _re.match(r'^(\d{1,2})(?::(\d{2}))?[ \t]*(am|pm)?$', t, _re.IGNORECASE)
         if not m: return None
         h = int(m.group(1)); mn = int(m.group(2) or 0); ampm = (m.group(3) or "").lower()
         if ampm == "pm" and h < 12: h += 12
@@ -446,9 +449,12 @@ def parse_due_for_user(s: str) -> str:
 
     today = user_now.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    m = _re.match(r'^(today|tonight|tomorrow|tmrw|yesterday)(?:\s+at)?\s*(.*)$', lower)
+    m = _re.match(r'^(today|tonight|tomorrow|tmrw|yesterday)(?=$|\s)', lower)
     if m:
-        word, rest = m.group(1), m.group(2).strip()
+        word = m.group(1)
+        rest = lower[m.end():].strip()
+        if rest.startswith("at") and (len(rest) == 2 or rest[2].isspace()):
+            rest = rest[2:].lstrip()
         base = today
         if word in ("tomorrow", "tmrw"): base = today + _td(days=1)
         elif word == "yesterday":         base = today - _td(days=1)
@@ -560,8 +566,8 @@ def _parse_dt(s: str, *, preserve_timezone: bool = False) -> datetime:
 
     def _parse_time(t: str):
         """Return (hour, minute) from '1pm', '1:30 PM', '13:00', etc., or None."""
-        t = _re.sub(r'\b([ap])(?:\s*\.)?\s*m\.?\b', r'\1m', t.strip(), flags=_re.IGNORECASE)
-        m = _re.match(r'^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*$', t, _re.IGNORECASE)
+        t = _re.sub(r'\b([ap])(?:\s*\.)?\s*m\.?\b', r'\1m', t.strip(), flags=_re.IGNORECASE).strip()
+        m = _re.match(r'^(\d{1,2})(?::(\d{2}))?[ \t]*(am|pm)?$', t, _re.IGNORECASE)
         if not m:
             return None
         h = int(m.group(1))
@@ -576,9 +582,12 @@ def _parse_dt(s: str, *, preserve_timezone: bool = False) -> datetime:
         return h, mn
 
     # today/tonight/tomorrow/yesterday [at] TIME
-    m = _re.match(r'^(today|tonight|tomorrow|tmrw|yesterday)(?:\s+at)?\s*(.*)$', lower)
+    m = _re.match(r'^(today|tonight|tomorrow|tmrw|yesterday)(?=$|\s)', lower)
     if m:
-        word, rest = m.group(1), m.group(2).strip()
+        word = m.group(1)
+        rest = lower[m.end():].strip()
+        if rest.startswith("at") and (len(rest) == 2 or rest[2].isspace()):
+            rest = rest[2:].lstrip()
         base = today
         if word in ("tomorrow", "tmrw"):
             base = today + timedelta(days=1)
@@ -606,12 +615,14 @@ def _parse_dt(s: str, *, preserve_timezone: bool = False) -> datetime:
 
     # next <weekday> [at] TIME
     weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-    m = _re.match(r'^next\s+(\w+)(?:\s+at)?\s*(.*)$', lower)
+    m = _re.match(r'^next\s+(\w+)(?=$|\s)', lower)
     if m and m.group(1) in weekdays:
         target_dow = weekdays.index(m.group(1))
         days = (target_dow - today.weekday()) % 7 or 7
         base = today + timedelta(days=days)
-        rest = m.group(2).strip()
+        rest = lower[m.end():].strip()
+        if rest.startswith("at") and (len(rest) == 2 or rest[2].isspace()):
+            rest = rest[2:].lstrip()
         if not rest:
             return base
         t = _parse_time(rest)
@@ -742,6 +753,8 @@ def _delete_calendar_reminders_for_event(db, owner: str, ev: CalendarEvent) -> i
         .all()
     )
     for note in notes:
+        delete_note_shares(db, note.id)
+        delete_note_versions(db, [note.id])
         db.delete(note)
     return len(notes)
 
@@ -769,7 +782,7 @@ def _create_calendar_reminder_for_event(db, owner: str, ev: CalendarEvent, minut
         id=str(uuid.uuid4()),
         owner=owner,
         title=f"Calendar reminder: {summary}",
-        items=json.dumps([{"text": f"{summary}{loc} — {start_fmt}", "done": False, "checked": False}]),
+        content=items_to_markdown([{"text": f"{summary}{loc} — {start_fmt}", "done": False}]),
         note_type="todo",
         label="calendar",
         due_date=due_date,
@@ -993,27 +1006,45 @@ def _expand_rrule(
 def setup_calendar_routes(upload_handler=None) -> APIRouter:
     router = APIRouter(prefix="/api/calendar", tags=["calendar"])
 
-    def _reserve_calendar_uploads(request: Request, *values) -> None:
+    def _reserve_calendar_uploads(db, request: Request, *values) -> None:
         missing_id = reserve_upload_references(
             upload_handler,
             effective_user(request),
             *values,
+            db=db,
         )
         if missing_id:
             raise HTTPException(409, f"Referenced upload is no longer available: {missing_id}")
 
     # ── CalDAV multi-account helpers ─────────────────────────────────────────
 
-    def _get_caldav_accounts(owner: str) -> list:
+    async def _get_caldav_accounts(owner: str) -> list:
+        from starlette.concurrency import run_in_threadpool
         from src.caldav_sync import _load_caldav_accounts
-        return _load_caldav_accounts(owner)
+        from core.optional_json import OptionalJSONError
+        try:
+            return await run_in_threadpool(_load_caldav_accounts, owner)
+        except OptionalJSONError as exc:
+            raise HTTPException(409, str(exc)) from None
 
-    def _save_caldav_accounts(owner: str, accounts: list) -> None:
-        from routes.prefs_routes import _load_for_user, _save_for_user
-        prefs = _load_for_user(owner) or {}
-        prefs["caldav_accounts"] = accounts
-        prefs.pop("caldav", None)
-        _save_for_user(owner, prefs)
+    async def _mutate_caldav_accounts(owner: str, mutator) -> Any:
+        # Run the complete CalDAV read-modify-write sequence inside a single
+        # store transaction off the event-loop thread.
+        from routes.prefs_routes import _mutate_off_loop
+        from src.caldav_sync import _extract_caldav_accounts
+
+        def _transaction(user_prefs: dict) -> Any:
+            accounts = _extract_caldav_accounts(user_prefs)
+            result, new_accounts = mutator(accounts)
+            user_prefs["caldav_accounts"] = new_accounts
+            user_prefs.pop("caldav", None)
+            return result
+
+        from core.optional_json import OptionalJSONError
+        try:
+            return await _mutate_off_loop(owner, _transaction)
+        except OptionalJSONError as exc:
+            raise HTTPException(409, str(exc)) from None
 
     # ── CalDAV config routes (backward-compat single-account API) ────────────
 
@@ -1021,7 +1052,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
     async def get_config(request: Request):
         """Legacy single-account endpoint — returns the first configured account."""
         owner = _require_user(request)
-        accounts = _get_caldav_accounts(owner)
+        accounts = await _get_caldav_accounts(owner)
         if not accounts:
             return {"url": "", "username": "", "password": "", "has_password": False, "local": True}
         first = accounts[0]
@@ -1046,28 +1077,41 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
         """Legacy single-account endpoint — upserts the first account."""
         owner = _require_user(request)
         body = await _json_object_body(request)
-        accounts = _get_caldav_accounts(owner)
-        if not (body.get("url") or "").strip():
-            _save_caldav_accounts(owner, [])
-            return {"ok": True, "cleared": True}
+        raw_url = (body.get("url") or "").strip()
+        if not raw_url:
+            def _mutate_clear(accounts: list):
+                return {"ok": True, "cleared": True}, []
+
+            return await _mutate_caldav_accounts(owner, _mutate_clear)
+
         from src.caldav_sync import validate_caldav_url
         try:
-            validated_url = validate_caldav_url(body.get("url", ""))
+            validated_url = validate_caldav_url(raw_url)
         except ValueError as e:
             raise HTTPException(400, str(e))
-        if accounts:
-            acc = dict(accounts[0])
-        else:
-            import uuid as _uuid
-            acc = {"id": str(_uuid.uuid4()), "label": "CalDAV"}
-        acc["url"] = validated_url
-        acc["username"] = (body.get("username") or "").strip()
+
+        username = (body.get("username") or "").strip()
+        encrypted_pw = None
+        if body.get("password") is not None and not isinstance(body["password"], str):
+            raise HTTPException(400, "Password must be a string")
         if body.get("password"):
             from src.secret_storage import encrypt
-            acc["password"] = encrypt(body["password"])
-        new_accounts = [acc] + (accounts[1:] if len(accounts) > 1 else [])
-        _save_caldav_accounts(owner, new_accounts)
-        return {"ok": True}
+            encrypted_pw = encrypt(body["password"])
+
+        def _mutate_upsert(accounts: list):
+            import uuid as _uuid
+            if accounts:
+                acc = dict(accounts[0])
+            else:
+                acc = {"id": str(_uuid.uuid4()), "label": "CalDAV"}
+            acc["url"] = validated_url
+            acc["username"] = username
+            if encrypted_pw:
+                acc["password"] = encrypted_pw
+            new_accounts = [acc] + (accounts[1:] if len(accounts) > 1 else [])
+            return {"ok": True}, new_accounts
+
+        return await _mutate_caldav_accounts(owner, _mutate_upsert)
 
     # ── CalDAV multi-account CRUD ─────────────────────────────────────────────
 
@@ -1075,7 +1119,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
     async def list_caldav_accounts(request: Request):
         """Return all configured CalDAV accounts (passwords never returned)."""
         owner = _require_user(request)
-        accounts = _get_caldav_accounts(owner)
+        accounts = await _get_caldav_accounts(owner)
         safe = []
         for acc in accounts:
             pw = acc.get("password") or ""
@@ -1106,8 +1150,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             url = validate_caldav_url(body.get("url", ""))
         except ValueError as e:
             raise HTTPException(400, str(e))
-        if not body.get("password"):
-            raise HTTPException(400, "Password is required")
+        if not isinstance(body.get("password"), str) or not body["password"]:
+            raise HTTPException(400, "Password must be a nonempty string")
         from src.secret_storage import encrypt
         new_acc = {
             "id": str(_uuid.uuid4()),
@@ -1116,48 +1160,64 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             "username": (body.get("username") or "").strip(),
             "password": encrypt(body["password"]),
         }
-        accounts = _get_caldav_accounts(owner)
-        accounts.append(new_acc)
-        _save_caldav_accounts(owner, accounts)
-        return {"ok": True, "id": new_acc["id"]}
+
+        def _mutate_add(accounts: list):
+            new_accounts = list(accounts)
+            new_accounts.append(new_acc)
+            return {"ok": True, "id": new_acc["id"]}, new_accounts
+
+        return await _mutate_caldav_accounts(owner, _mutate_add)
 
     @router.put("/config/accounts/{account_id}")
     async def update_caldav_account(account_id: str, request: Request):
         """Update an existing CalDAV account by id."""
         owner = _require_user(request)
         body = await _json_object_body(request)
-        accounts = _get_caldav_accounts(owner)
-        idx = next((i for i, a in enumerate(accounts) if a.get("id") == account_id), None)
-        if idx is None:
-            raise HTTPException(404, "Account not found")
-        acc = dict(accounts[idx])
+        validated_url = None
         if body.get("url"):
             from src.caldav_sync import validate_caldav_url
             try:
-                acc["url"] = validate_caldav_url(body["url"])
+                validated_url = validate_caldav_url(body["url"])
             except ValueError as e:
                 raise HTTPException(400, str(e))
-        if body.get("label") is not None:
-            acc["label"] = (body.get("label") or "").strip() or "CalDAV"
-        if body.get("username") is not None:
-            acc["username"] = (body.get("username") or "").strip()
+        encrypted_pw = None
+        if body.get("password") is not None and not isinstance(body["password"], str):
+            raise HTTPException(400, "Password must be a string")
         if body.get("password"):
             from src.secret_storage import encrypt
-            acc["password"] = encrypt(body["password"])
-        accounts[idx] = acc
-        _save_caldav_accounts(owner, accounts)
-        return {"ok": True}
+            encrypted_pw = encrypt(body["password"])
+
+        def _mutate_update(accounts: list):
+            idx = next((i for i, a in enumerate(accounts) if a.get("id") == account_id), None)
+            if idx is None:
+                raise HTTPException(404, "Account not found")
+            new_accounts = list(accounts)
+            acc = dict(new_accounts[idx])
+            if validated_url:
+                acc["url"] = validated_url
+            if body.get("label") is not None:
+                acc["label"] = (body.get("label") or "").strip() or "CalDAV"
+            if body.get("username") is not None:
+                acc["username"] = (body.get("username") or "").strip()
+            if encrypted_pw:
+                acc["password"] = encrypted_pw
+            new_accounts[idx] = acc
+            return {"ok": True}, new_accounts
+
+        return await _mutate_caldav_accounts(owner, _mutate_update)
 
     @router.delete("/config/accounts/{account_id}")
     async def delete_caldav_account(account_id: str, request: Request):
         """Remove a CalDAV account by id."""
         owner = _require_user(request)
-        accounts = _get_caldav_accounts(owner)
-        new_accounts = [a for a in accounts if a.get("id") != account_id]
-        if len(new_accounts) == len(accounts):
-            raise HTTPException(404, "Account not found")
-        _save_caldav_accounts(owner, new_accounts)
-        return {"ok": True}
+
+        def _mutate_delete(accounts: list):
+            new_accounts = [a for a in accounts if a.get("id") != account_id]
+            if len(new_accounts) == len(accounts):
+                raise HTTPException(404, "Account not found")
+            return {"ok": True}, new_accounts
+
+        return await _mutate_caldav_accounts(owner, _mutate_delete)
 
     @router.post("/test")
     async def test_connection(request: Request):
@@ -1172,7 +1232,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
         pw = body.get("password") or ""
         if not (url and user and pw):
             # Look up a saved account: by id if supplied, else first account.
-            accounts = _get_caldav_accounts(owner)
+            accounts = await _get_caldav_accounts(owner)
             acc = None
             if body.get("account_id"):
                 acc = next((a for a in accounts if a.get("id") == body["account_id"]), None)
@@ -1195,7 +1255,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
         try:
             url = validate_caldav_url(url)
         except ValueError as e:
-            return {"ok": False, "error": str(e)}
+            from core.log_safety import safe_error_message
+            return {"ok": False, "error": safe_error_message("Invalid CalDAV URL", e, logger=logger, public_message="Invalid CalDAV URL")}
         import httpx
         propfind_body = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -1220,7 +1281,18 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                     _ssl_ctx.load_verify_locations(_ca_bundle)
                 else:
                     logger.warning("CalDAV test: CA bundle %s not found, using system CAs", _ca_bundle)
-            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, trust_env=False, verify=_ssl_ctx) as cx:
+            from src.url_safety import SafeAsyncTransport
+            from src.caldav_sync import _private_caldav_allowed
+            _allow_private_caldav = _private_caldav_allowed()
+            if not isinstance(_allow_private_caldav, bool):
+                _allow_private_caldav = False
+            _caldav_transport = SafeAsyncTransport(block_private=not _allow_private_caldav, verify=_ssl_ctx)
+            async with httpx.AsyncClient(
+                timeout=8.0,
+                follow_redirects=False, trust_env=False,
+                verify=_ssl_ctx,
+                transport=_caldav_transport,
+            ) as cx:
                 r = await cx.request(
                     "PROPFIND", url,
                     auth=(user, pw),
@@ -1253,11 +1325,13 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 return {"ok": False, "error": "Redirects are not followed for CalDAV safety; use the final URL"}
             return {"ok": False, "error": f"HTTP {r.status_code}"}
         except httpx.ConnectError as e:
-            return {"ok": False, "error": f"Connection refused: {e}"[:200]}
+            from core.log_safety import safe_error_message
+            return {"ok": False, "error": safe_error_message("Connection refused", e, logger=logger, public_message="Connection refused")}
         except httpx.TimeoutException:
             return {"ok": False, "error": "Connection timed out"}
         except Exception as e:
-            return {"ok": False, "error": str(e)[:200]}
+            from core.log_safety import safe_error_message
+            return {"ok": False, "error": safe_error_message("CalDAV connection failed", e, logger=logger)}
 
     @router.post("/sync")
     async def sync_caldav_endpoint(request: Request, direction: str = "pull"):
@@ -1381,9 +1455,9 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
     @router.post("/events")
     async def create_event(request: Request, data: EventCreate):
         owner = _require_user(request)
-        _reserve_calendar_uploads(request, data.color, data.description, data.location)
         db = SessionLocal()
         try:
+            _reserve_calendar_uploads(db, request, data.color, data.description, data.location)
             cal = None
             if data.calendar_href:
                 cal = db.query(CalendarCal).filter(CalendarCal.id == data.calendar_href).first()
@@ -1463,13 +1537,13 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
     @router.put("/events/{uid}")
     async def update_event(request: Request, uid: str, data: EventUpdate):
         owner = _require_user(request)
-        _reserve_calendar_uploads(request, data.color, data.description, data.location)
         try:
             base_uid = _resolve_base_uid(uid)
         except ValueError as e:
             raise HTTPException(400, str(e))
         db = SessionLocal()
         try:
+            _reserve_calendar_uploads(db, request, data.color, data.description, data.location)
             ev = _get_or_404_event(db, base_uid, owner)
             if data.summary is not None:
                 ev.summary = data.summary
@@ -1571,9 +1645,9 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
     @router.post("/calendars")
     async def create_calendar(request: Request, name: str = "Imported", color: str = "#5b8abf"):
         owner = _require_user(request)
-        _reserve_calendar_uploads(request, color)
         db = SessionLocal()
         try:
+            _reserve_calendar_uploads(db, request, color)
             cal = CalendarCal(
                 id=str(uuid.uuid4()),
                 owner=owner,
@@ -1584,6 +1658,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             db.add(cal)
             db.commit()
             return {"ok": True, "id": cal.id, "name": cal.name, "color": cal.color}
+        except HTTPException:
+            raise
         except Exception as e:
             db.rollback()
             logger.error("Failed to create calendar: %s", e)
@@ -1594,9 +1670,9 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
     @router.put("/calendars/{cal_id}")
     async def update_calendar(request: Request, cal_id: str, name: str = None, color: str = None):
         owner = _require_user(request)
-        _reserve_calendar_uploads(request, color)
         db = SessionLocal()
         try:
+            _reserve_calendar_uploads(db, request, color)
             cal = _get_or_404_calendar(db, cal_id, owner)
             if name is not None:
                 cal.name = name
@@ -1914,7 +1990,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 timeout=20,
             )
         except Exception as e:
-            return {"ok": False, "error": f"LLM call failed: {e}"}
+            from core.log_safety import safe_error_message
+            return {"ok": False, "error": safe_error_message("LLM call failed", e, logger=logger)}
 
         cleaned = strip_think(raw or "", prose=False, prompt_echo=True)
         cleaned = _re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=_re.MULTILINE).strip()
@@ -1924,7 +2001,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
         try:
             parsed = _json.loads(m.group())
         except Exception as e:
-            return {"ok": False, "error": f"Invalid JSON: {e}", "raw": cleaned[:400]}
+            from core.log_safety import safe_error_message
+            return {"ok": False, "error": safe_error_message("Invalid JSON response", e, logger=logger, public_message="Invalid JSON"), "raw": cleaned[:400]}
 
         # Light validation / defaults so the frontend can trust the shape.
         summary = (parsed.get("summary") or text)[:200]
@@ -1933,11 +2011,12 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
         # would otherwise be displayed verbatim in reminder notifications
         # that fire much later, when "in 29 min" is no longer true. The
         # actual timing lives in dtstart/dtend.
-        summary = _re.sub(r'\bin\s+\d+\s*(min|minute|hour|hr|day)s?\b', '', summary, flags=_re.IGNORECASE)
-        summary = _re.sub(r'\(\s*\d{1,2}:\d{2}\s*\)', '', summary)
-        summary = _re.sub(r'\b\d{1,2}(:\d{2})?\s*(am|pm)\b', '', summary, flags=_re.IGNORECASE)
-        summary = _re.sub(r'\s+@\s+(?=\d)', ' ', summary)  # drop "@" when right before a time
-        summary = _re.sub(r'\s+', ' ', summary).strip(' -—,@')
+        summary = " ".join(summary.split())
+        summary = _re.sub(r'\bin \d+ ?(?:min|minute|hour|hr|day)s?\b', '', summary, flags=_re.IGNORECASE)
+        summary = _re.sub(r'\( ?\d{1,2}:\d{2} ?\)', '', summary)
+        summary = _re.sub(r'\b\d{1,2}(?::\d{2})? ?(?:am|pm)\b', '', summary, flags=_re.IGNORECASE)
+        summary = _re.sub(r' @ (?=\d)', ' ', summary)  # drop "@" when right before a time
+        summary = " ".join(summary.split()).strip(' -—,@')
         all_day = bool(parsed.get("all_day"))
         dtstart = (parsed.get("dtstart") or "").strip()
         dtend   = (parsed.get("dtend") or "").strip()

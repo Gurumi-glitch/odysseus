@@ -11,6 +11,28 @@
     "tests/emailReplyStream.test.mjs",
     "tests/galleryModelPickerSync.test.mjs",
     "tests/generatedImageResult.test.mjs",
+    "tests/markdownPreviewParity.test.mjs",
+    "tests/notesAgentActions.test.mjs",
+    "tests/notesAgentEdits.test.mjs",
+    "tests/notesBrowserRunner.test.mjs",
+    "tests/notesCardPreview.test.mjs",
+    "tests/notesColors.test.mjs",
+    "tests/notesContextStrip.test.mjs",
+    "tests/notesDraftBackup.test.mjs",
+    "tests/notesDraftRecovery.test.mjs",
+    "tests/notesEditFidelity.test.mjs",
+    "tests/notesExports.test.mjs",
+    "tests/notesExternalImages.test.mjs",
+    "tests/notesHistory.test.mjs",
+    "tests/notesLayout.test.mjs",
+    "tests/notesListConditional.test.mjs",
+    "tests/notesMarkdownSanitize.test.mjs",
+    "tests/notesMarkdownSerializer.test.mjs",
+    "tests/notesQueries.test.mjs",
+    "tests/notesReminderText.test.mjs",
+    "tests/notesSharing.test.mjs",
+    "tests/notesWindowRoute.test.mjs",
+    "tests/notesWindowSync.test.mjs",
     "tests/researchMobileButtons.test.mjs",
     "tests/schemaThinkingProbe.test.mjs",
     "tests/sidebarNewChat.test.mjs",
@@ -28,6 +50,7 @@
   "ci-syntax": [
     "tests/documentActions.test.mjs",
     "tests/documentBehaviorRunner.test.mjs",
+    "tests/documentFileProcessing.test.mjs",
     "tests/documentFlows.test.mjs",
     "tests/documentLiveStream.test.mjs",
     "tests/documentOverflow.test.mjs",
@@ -81,6 +104,12 @@
     "tests/live_thinking_scheduler.test.mjs": [
       "tests/test_live_thinking_scheduler_js.py"
     ],
+    "tests/markdownRendererModes.test.mjs": [
+      "tests/test_markdown_rendering_js.py"
+    ],
+    "tests/markdownVisualCodec.test.mjs": [
+      "tests/test_document_markdown_domains.py"
+    ],
     "tests/noteTestOracle.test.mjs": [
       "tests/test_notes_reference_contracts_js.py"
     ],
@@ -96,6 +125,12 @@
     "tests/notesInfrastructure.test.mjs": [
       "tests/test_notes_reference_contracts_js.py"
     ],
+    "tests/notesMarkdownRender.test.mjs": [
+      "tests/test_notes_reference_contracts_js.py"
+    ],
+    "tests/notesMarkdownTasks.test.mjs": [
+      "tests/test_notes_reference_contracts_js.py"
+    ],
     "tests/notesRecurrence.test.mjs": [
       "tests/test_notes_reference_contracts_js.py"
     ],
@@ -108,8 +143,14 @@
     "tests/selectedNotesContext.test.mjs": [
       "tests/test_notes_reference_contracts_js.py"
     ],
+    "tests/serviceWorkerInstall.test.mjs": [
+      "tests/test_service_worker_install.py"
+    ],
     "tests/sourceEditor.test.mjs": [
       "tests/test_document_source_editor.py"
+    ],
+    "tests/sourceFidelity.test.mjs": [
+      "tests/test_document_markdown_domains.py"
     ],
     "tests/streaming/invariant.test.mjs": [
       "tests/test_streaming_segmenter_js.py"
@@ -119,6 +160,15 @@
     ],
     "tests/turnRendering.test.mjs": [
       "tests/test_turn_rendering_js.py"
+    ],
+    "tests/helpers/test_shared_download_timing.mjs": [
+      "tests/test_settings_shell_js_behavior.py"
+    ],
+    "tests/helpers/test_shared_settings_clipboard.mjs": [
+      "tests/test_settings_shell_js_behavior.py"
+    ],
+    "tests/helpers/test_shared_ui_options.mjs": [
+      "tests/test_settings_shell_js_behavior.py"
     ],
     "tests/chatAgentAskCards.test.mjs": [
       "tests/chat_agent/test_chat_agent_ask_cards_js.py"

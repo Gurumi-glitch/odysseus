@@ -188,6 +188,7 @@ async def build_messages(
     preface_ids = {id(message) for message in ctx.preface}
     *history, current = [m for m in ctx.messages if id(m) not in preface_ids]
     page = turn_context.messages(
+        owner=owner,
         open_items=open_items,
         plan_mode=toggles.plan_mode,
         workspace=toggles.workspace,

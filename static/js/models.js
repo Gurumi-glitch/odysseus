@@ -9,7 +9,7 @@ import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
 import dragSortModule from './dragSort.js';
 import spinnerModule from './spinner.js';
-import { modelColor } from './chatRenderer.js?v=20261113sync1';
+import { modelColor } from './chatRenderer.js?v=20261212sync1';
 import { providerLogo } from './providers.js';
 import { sortModelIds } from './modelSort.js';
 
@@ -580,7 +580,7 @@ export async function refreshModels(force = false, opts = {}) {
     if (!_cachedItems || _cachedItems.length === 0) {
       const noModels = document.createElement('div');
       noModels.className = 'models-empty-state';
-      if (window._isAdmin) {
+      if (window._canManageSettings ?? window._isAdmin) {
         noModels.innerHTML = '<span class="muted">No models found</span><br>'
           + '<a href="#" onclick="document.getElementById(\'user-bar-admin\')?.click();return false;" class="accent-link">Open Admin to add endpoints</a>'
           + '<br><span class="muted-sm">Type /setup for Local models or API setup.</span>';

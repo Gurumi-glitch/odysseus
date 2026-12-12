@@ -138,7 +138,8 @@ async def test_app_api_refuses_blocked_route(loopback, method, path):
     result = await _call(method, path)
 
     assert result["exit_code"] == 1
-    assert "blocked" in result["error"].lower() or "don't" in result["error"].lower()
+    # Dot segments are refused before routing (upstream S1 path hardening).
+    assert any(word in result["error"].lower() for word in ("blocked", "don't", "traversal"))
     assert loopback == []
 
 
