@@ -20,6 +20,7 @@ from tests.chat_agent.test_chat_agent_route import (
     CHATGPT_ANSWER,
     CHATGPT_TEXT_ROUND,
     CHATGPT_URL,
+    _EmptyDb,
     _Harness,
     _Request,
     _data_events,
@@ -53,7 +54,7 @@ class _RowQuery:
         return self.row
 
 
-class _RecordingDb:
+class _RecordingDb(_EmptyDb):
     """The sessions table as a reload reads it: one row, commits counted."""
 
     def __init__(self, row):
@@ -298,10 +299,13 @@ def _legacy_fallback_stream(answered_by_endpoint_id):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("mode", "legacy_stream"),
-    [("chat", "stream_llm_with_fallback"), ("agent", "stream_agent_loop")],
+    [
+        ("chat", "routes.chat_routes.stream_llm_with_fallback"),
+        ("agent", "src.agent_runtime.canonical_adapter.stream_application_turn"),
+    ],
 )
 async def test_legacy_fallback_sticks(harness, monkeypatch, mode, legacy_stream):
-    monkeypatch.setattr(chat_routes, legacy_stream, _legacy_fallback_stream("backup-ep"))
+    monkeypatch.setattr(legacy_stream, _legacy_fallback_stream("backup-ep"))
 
     response, body = await harness.send(_Request(mode, use_rag="false"))
 

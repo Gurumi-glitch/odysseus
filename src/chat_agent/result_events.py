@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Sequence
 
+# Relies on: a create_document block's content is the JSON object
+# {"title", "content", "language"?} that function_call_to_tool_block builds.
 # Relies on: _document_stream_events returns the editor's doc_stream_open /
 # doc_stream_delta events for create_document and update_document blocks, and
 # [] for every other tool.
@@ -26,7 +28,7 @@ from typing import Any, Dict, List, Sequence
 # manage_calendar list event, matched by that event's tool and JSON command.
 # Relies on: _compact_web_search_tool_text_for_model returns text of at most
 # max_chars (3200) that keeps the sources block, query and results summary.
-from src.agent_loop import (
+from src.chat_agent.legacy_helpers import (
     _compact_web_search_tool_text_for_model,
     _document_stream_events,
     _inherit_calendar_open_range_from_tool_events,
@@ -40,7 +42,7 @@ from src.tool_utils import _truncate
 SOURCES_MARKER = "<!-- SOURCES:"
 SOURCES_MARKER_END = " -->"
 # The document panel shows the content; the card shows this many chars of the
-# first line (legacy cmd_display).
+# title or first line (legacy cmd_display).
 DOC_COMMAND_PREVIEW_CHARS = 80
 DOC_TOOLS = frozenset({"create_document", "update_document", "edit_document", "suggest_document"})
 REOPEN_DOC_TOOLS = frozenset({"create_document", "update_document", "edit_document"})
@@ -81,6 +83,9 @@ class Adapted:
 
 
 def command_display(block: Any) -> str:
+    if block.tool_type == "create_document":
+        title = json.loads(block.content)["title"]
+        return title[:DOC_COMMAND_PREVIEW_CHARS]
     if block.tool_type in DOC_TOOLS:
         return block.content.split("\n")[0].strip()[:DOC_COMMAND_PREVIEW_CHARS]
     return block.content.strip()

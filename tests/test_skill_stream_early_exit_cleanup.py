@@ -15,6 +15,8 @@ from src.agent_runtime.authority import (
 )
 from src.turn_contract import active_turn_contract, with_turn_contract
 
+STREAM_SEAM = "src.agent_runtime.canonical_adapter.stream_application_turn"
+
 APPROVAL = {
     "kind": "tool_approval",
     "approval_id": "opaque",
@@ -24,7 +26,7 @@ APPROVAL = {
 
 @with_request_authority
 @with_turn_contract
-async def _stream_stopping_at_approval(url, model, messages, *, request_authority=None,
+async def _stream_stopping_at_approval(endpoint_url, model, messages, *, request_authority=None,
                                        turn_contract=None, **kwargs):
     yield "data: " + json.dumps({
         "type": "tool_output",
@@ -55,7 +57,7 @@ def _run_and_collect_loop_errors(runner):
 
 @pytest.fixture
 def stub_stream(monkeypatch):
-    monkeypatch.setattr("src.agent_loop.stream_agent_loop", _stream_stopping_at_approval)
+    monkeypatch.setattr(STREAM_SEAM, _stream_stopping_at_approval)
 
 
 def test_skill_test_job_closes_stream_when_pausing_for_approval(stub_stream):
@@ -90,7 +92,7 @@ def test_skill_audit_arm_closes_stream_when_stopping_at_approval(stub_stream):
 
 
 def test_chat_bridge_closes_stream_when_client_disconnects(monkeypatch):
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", _stream_stopping_at_approval)
+    monkeypatch.setattr(STREAM_SEAM, _stream_stopping_at_approval)
 
     async def disconnect_after_first_chunk():
         stream = chat_routes._stream_agent_with_execution_bridge(

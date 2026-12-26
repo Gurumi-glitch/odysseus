@@ -108,6 +108,7 @@ function build({ responses, history }) {
     createTurnRendering: () => ({ accepts: () => true, settle() {}, render() {} }),
     markdownModule: { normalizeThinkingMarkup: s => s, squashOutsideCode: s => s, mdToHtml: s => s, processWithThinking: s => s },
     chatRenderer: {
+      toolPresentation: () => ({ className: '', icon: '', label: '' }),
       toolDenialHtml: () => '', renderAskUserCard() {}, resolveAskUserCard() {}, recordSessionMetricsCost() {},
       addMessage: (role, content) => { calls.added.push({ role, content }); const b = el('div'); b.className = 'msg msg-ai'; box.appendChild(b); },
     },

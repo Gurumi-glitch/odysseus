@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from core import database
+from core import auth, database
 from src import bg_jobs, containment, tool_execution
 from src.chat_agent import tools
 from src.tool_schemas import function_call_to_tool_block
@@ -48,7 +48,8 @@ def db(tmp_path, monkeypatch):
 
 def _scope(workspace=None, owner="Alice", approved_task=False):
     return tools.ExecutionScope(
-        owner=owner, session_id="session-1", workspace=workspace,
+        owner=owner, owner_created=tools.owner_stamp(owner),
+        session_id="session-1", workspace=workspace,
         client_runtime_context=None, denied_names=frozenset(), approved_task=approved_task,
     )
 
@@ -150,3 +151,21 @@ async def test_an_approved_task_is_sealed_with_its_prompt_grants_like_a_ui_creat
     assert approved.ok and unapproved.ok
     assert _sealed_tools(db, "news") == expected
     assert _sealed_tools(db, "news-2") == set()
+
+
+@pytest.mark.asyncio
+async def test_a_recreated_account_does_not_inherit_the_running_turn(
+    workspace, tmp_path, monkeypatch,
+):
+    manager = auth.AuthManager(str(tmp_path / "auth.json"))
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    assert manager.create_user("alice", "correct horse battery")
+    scope = _scope(workspace, owner="alice")
+    block = function_call_to_tool_block("ls", json.dumps({"path": "."}))
+    assert (await tools.execute("call-1", block, scope)).ok
+
+    del manager._config["users"]["alice"]
+    assert manager.create_user("alice", "correct horse battery")
+
+    outcome = await tools.execute("call-2", block, scope)
+    assert outcome.status == tools.STATUS_DENIED

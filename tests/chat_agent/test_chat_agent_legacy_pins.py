@@ -13,7 +13,7 @@ import json
 import httpx
 import pytest
 
-from src.agent_loop import _agent_route_tool_mode, _apply_tool_surface_to_schemas
+from src.chat_agent.legacy_helpers import _apply_tool_surface_to_schemas
 from src.agent_runtime.authority import active_request_authority
 from src.agent_tools import FUNCTION_TOOL_SCHEMAS
 from src.chat_agent.providers import Endpoint
@@ -81,19 +81,6 @@ def test_detect_provider_maps_endpoint_url_to_dialect(url, provider):
     assert _detect_provider(url) == provider
 
 
-@pytest.mark.parametrize(
-    ("url", "model", "native"),
-    [
-        ("https://openrouter.ai/api/v1", "x-ai/grok-4.1-fast", True),
-        ("http://192.168.1.20:1234/v1", "qwen3-30b-a3b", True),
-        ("http://localhost:11434/v1", "qwen3:8b", False),
-        ("https://llm.example/v1", "gpt-oss-120b", False),
-    ],
-)
-def test_agent_route_tool_mode_first_value_is_native_tool_decision(url, model, native):
-    assert _agent_route_tool_mode(url, model, "alice", None)[0] is native
-
-
 def test_openai_chat_url_appends_chat_completions_once():
     assert _normalize_openai_chat_url("https://openrouter.ai/api/v1/") == (
         "https://openrouter.ai/api/v1/chat/completions"
@@ -120,7 +107,8 @@ def test_stream_timeout_reads_given_seconds_connects_per_config(monkeypatch):
     assert timeout.connect == 4.5
 
 
-def test_http_client_is_one_shared_async_client():
+@pytest.mark.asyncio
+async def test_http_client_is_one_shared_async_client():
     client = _get_http_client()
     assert isinstance(client, httpx.AsyncClient)
     assert _get_http_client() is client
@@ -261,22 +249,25 @@ async def test_finish_flag_belongs_to_the_running_run_and_a_replacement_starts_c
 
 
 def test_empty_plan_workspace_and_uploads_add_nothing():
-    from src.agent_loop import _uploaded_files_context_message, _workspace_coding_rules, build_active_plan_note
+    from src.agent_runtime.route_request import uploaded_files_context_message
+    from src.chat_agent.legacy_helpers import (
+        _workspace_coding_rules, build_active_plan_note,
+    )
 
     assert build_active_plan_note("  ") == ""
     assert _workspace_coding_rules(None) == ""
-    assert _uploaded_files_context_message([]) is None
+    assert uploaded_files_context_message([]) is None
 
 
 def test_backend_runtime_context_is_untrusted_or_absent():
-    from src.agent_loop import _backend_runtime_context_message
+    from src.chat_agent.legacy_helpers import _backend_runtime_context_message
 
     message = _backend_runtime_context_message()
     assert message is None or (message["role"] == "user" and message["metadata"]["trusted"] is False)
 
 
 def test_compact_email_draft_keeps_headers_and_the_users_text():
-    from src.agent_loop import _compact_email_draft_context
+    from src.chat_agent.legacy_helpers import _compact_email_draft_context
 
     raw = ("To: bob@example.com\nSubject: Re: hi\n---\nThanks!\n\n"
            "---------- Previous message ----------\n" + "x" * 5000)
@@ -286,7 +277,7 @@ def test_compact_email_draft_keeps_headers_and_the_users_text():
 
 
 def test_email_reader_message_needs_a_uid():
-    from src.clean_agent_preview import active_email_context_message
+    from backend.agent.compact_editor import active_email_context_message
 
     assert active_email_context_message({"folder": "INBOX"}) is None
     message = active_email_context_message({"uid": "9", "account": "work"})
@@ -317,7 +308,9 @@ def test_guide_only_detection_reads_the_users_own_words():
 
 
 def test_visual_evidence_is_off_only_for_text_only_qwen_routers():
-    from src.agent_loop import _allow_visual_tool_evidence_for_model
+    from src.chat_agent.legacy_helpers import (
+        _allow_visual_tool_evidence_for_model,
+    )
 
     assert _allow_visual_tool_evidence_for_model("x-ai/grok-4.1-fast")
     assert not _allow_visual_tool_evidence_for_model("qwen38-tool-router")

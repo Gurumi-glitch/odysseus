@@ -24,11 +24,12 @@ from typing import (
 
 # Relies on: _configured_model_tool_surface returns the per-model tool surface
 # ("none" | "compact" | "full" | "") for this owner's endpoint row and model.
-from src.agent_loop import _configured_model_tool_surface
+from src.agent_runtime.model_tool_surface import _configured_model_tool_surface
 # Relies on: _compute_final_metrics builds the legacy metrics dict (tokens,
 # speed, context %, estimated cost) from these inputs alone; _usage_bucket and
 # _usage_bucket_summary build and sum per-round usage attribution.
-from src.agent_loop import _compute_final_metrics, _usage_bucket, _usage_bucket_summary
+from src.agent_runtime.round_usage import _usage_bucket, _usage_bucket_summary
+from src.chat_agent.legacy_helpers import _compute_final_metrics
 from src.agent_tools import MAX_AGENT_ROUNDS
 # Relies on: agent_runs.should_finish(session_id) is True only while that
 # session's registered run is running and Finish was requested for it; a run
@@ -510,6 +511,7 @@ async def run_chat_agent_turn(turn: ChatAgentTurn) -> AsyncGenerator[str, None]:
         tool_schemas, offered = _offered(upfront, catalog, conversation, surface, skills, invoked_tools)
         scope = tools.ExecutionScope(
             owner=turn.owner,
+            owner_created=tools.owner_stamp(tools.authority_owner(turn.owner)),
             session_id=turn.session_id,
             workspace=turn.toggles.workspace,
             client_runtime_context=turn.client_runtime_context,

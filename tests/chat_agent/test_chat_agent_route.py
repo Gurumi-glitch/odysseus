@@ -6,6 +6,7 @@ asserts what the browser sees (events, headers) and what is saved.
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,9 +15,11 @@ import pytest
 
 import routes.chat_agent_routes as chat_agent_routes
 import routes.chat_routes as chat_routes
+import src.agent_runtime.canonical_adapter as canonical_adapter
 import src.constants as constants
 import src.foreground_model_routing as foreground_model_routing
 import src.settings as settings
+from core import auth
 from src.chat_agent import loop, store, transcript
 from src.chat_agent.providers import chat_completions, responses
 from core.models import ChatMessage
@@ -48,6 +51,10 @@ class _EmptyQuery:
 class _EmptyDb:
     def query(self, *args, **kwargs):
         return _EmptyQuery()
+
+    def connection(self):
+        # Where the route looks up the chat's project: no table, no project.
+        return SimpleNamespace(connection=sqlite3.connect(":memory:"))
 
     def close(self):
         return None
@@ -210,7 +217,6 @@ class _Harness:
             "SessionLocal": _EmptyDb,
             "_is_image_generation_session": lambda *a, **k: False,
             "stream_llm_with_fallback": fake_legacy_chat,
-            "stream_agent_loop": fake_legacy_agent,
             "save_assistant_response": lambda *a, **k: None,
             "run_post_response_tasks": lambda *a, **k: None,
             "estimate_tokens": lambda messages: 10,
@@ -219,6 +225,9 @@ class _Harness:
             monkeypatch.setattr(chat_routes, name, value)
             if hasattr(chat_agent_routes, name):
                 monkeypatch.setattr(chat_agent_routes, name, value)
+        monkeypatch.setattr(
+            canonical_adapter, "stream_application_turn", fake_legacy_agent,
+        )
         monkeypatch.setattr(
             foreground_model_routing, "_load_policy_preferences", lambda owner=None: {},
         )
@@ -282,6 +291,29 @@ async def test_switch_on_agent_turn_streams_and_saves_on_new_runtime(harness):
         {"blocks": [{"type": "text", "text": "Hello!"}]}
     ]
     assert row.metadata["agent_v2"]["provider"] == "openrouter"
+
+
+@pytest.fixture
+def accounts(monkeypatch, tmp_path):
+    """A server with sign-in set up, holding the account that sends."""
+    manager = auth.AuthManager(str(tmp_path / "auth.json"))
+    assert manager.create_user("alice", "correct horse battery", is_admin=True)
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    return manager
+
+
+@pytest.mark.asyncio
+async def test_tools_run_for_a_signed_in_account(harness, accounts):
+    _switch_on()
+    harness.provider_rounds = [
+        _sse_tool_calls(("manage_notes", {"action": "list"})),
+        _sse_events(["Done."]),
+    ]
+
+    _, body = await harness.send(_Request("agent"))
+
+    [output] = [e for e in _data_events(body) if e.get("type") == "tool_output"]
+    assert not output.get("blocked"), output["output"]
 
 
 @pytest.mark.asyncio

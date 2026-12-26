@@ -26,9 +26,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from core import database
 from src import constants
 
-# Relies on: _load_mcp_disabled_map reads every server's disabled_tools from
-# the database on each call, as {server_id: set of server-local tool names}.
-from src.agent_loop import _load_mcp_disabled_map
 # Relies on: _parse_agent_patch is ApplyPatchTool's own patch reader; it
 # returns one {"path": ...} per file the patch adds, updates or deletes, and
 # raises ValueError on a patch the tool refuses.
@@ -40,7 +37,9 @@ from src.path_confinement import canonical_root
 # task's output_target to email by (email, email:..., or a bare address).
 from src.task_scheduler import TaskScheduler
 # get_mcp_manager: the process-wide MCP manager, None before startup.
-from src.tool_utils import get_mcp_manager
+# Relies on: load_mcp_disabled_map reads every server's disabled_tools from
+# the database on each call, as {server_id: set of server-local tool names}.
+from src.tool_utils import get_mcp_manager, load_mcp_disabled_map
 # Each helper below is relied on as:
 #   blocked_tools_for_owner: the non-admin hiding set, empty for admins;
 #   delegated_credential_blocked_tools: names an API-token run may never reach;
@@ -293,7 +292,7 @@ def _mcp_server_disabled_reason(name: str) -> Optional[str]:
     server = mcp_server(name)
     if not server or not _is_custom_mcp(name):
         return None
-    if name[len(f"mcp__{server}__"):] in _load_mcp_disabled_map().get(server, ()):
+    if name[len(f"mcp__{server}__"):] in load_mcp_disabled_map().get(server, ()):
         return f"Tool '{name}' is disabled on its MCP server."
     return None
 

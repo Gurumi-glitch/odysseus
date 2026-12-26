@@ -16,7 +16,7 @@ import src.database as src_database
 import routes.chat_routes as chat_routes
 import src.settings as settings
 import src.tool_security as tool_security
-from src.agent_loop import PLAN_MODE_DIRECTIVE
+from backend.agent.prompt_tools import PLAN_MODE_DIRECTIVE
 from src.chat_agent import tools as chat_agent_tools
 from src.chat_agent import transcript, turn_context
 from src.tool_policy import GUIDE_ONLY_DIRECTIVE

@@ -19,30 +19,25 @@ from core import database
 # Relies on: PLAN_MODE_DIRECTIVE is the legacy plan-mode prompt; it promises
 # only what the deny layers enforce (plan_mode_disabled_tools).
 # build_active_plan_note(plan) returns "" for a blank plan.
-from src.agent_loop import PLAN_MODE_DIRECTIVE, build_active_plan_note
+from backend.agent.prompt_tools import PLAN_MODE_DIRECTIVE
+from src.chat_agent.legacy_helpers import build_active_plan_note
 # Relies on: returns the docker network/commands block as an untrusted
 # message, or None outside a container.
-from src.agent_loop import _backend_runtime_context_message
+from src.chat_agent.legacy_helpers import _backend_runtime_context_message
 # Relies on: shortens an email compose document (headers, "---", body) to its
 # headers, the user's own text and an excerpt of the quoted history.
-from src.agent_loop import _compact_email_draft_context
+from src.chat_agent.legacy_helpers import _compact_email_draft_context
 # Relies on: _has_recent_email_tool_context(messages) looks back from the last
 # user message over earlier rows' metadata.tool_events; the second builds the
 # untrusted "recent tool context" message from the same rows, or None.
-from src.agent_loop import _has_recent_email_tool_context, _minimal_recent_notes_tool_context_message
-# Relies on: one untrusted message listing each upload's id, name, mime, size
-# and path, telling the model to read_file non-image uploads; None for [].
-from src.agent_loop import _uploaded_files_context_message
+from src.chat_agent.legacy_helpers import _has_recent_email_tool_context, _minimal_recent_notes_tool_context_message
 # Relies on: the "## Workspace coding mode" rules for this folder, "" for none;
 # host_bridge=False is the backend-tools variant.
-from src.agent_loop import _workspace_coding_rules
+from src.chat_agent.legacy_helpers import _workspace_coding_rules
 from src.agent_tools.document_tools import set_active_document, set_active_model
 from src.chat_agent.permissions import EMAIL_READER_DENIED
 # Relies on: trusted_rounds(row) is None exactly when the row replays as text.
 from src.chat_agent import transcript
-# Relies on: an untrusted message with the reader's uid, folder, account,
-# subject, sender and body preview; None without a uid.
-from src.clean_agent_preview import active_email_context_message
 # Relies on: the style of an account the owner may use (the global one only
 # for an admin or the local operator), as an untrusted message; else None.
 from src.email_task_intent import email_style_context
@@ -188,7 +183,12 @@ def messages(
         integrations = get_integrations_prompt()
         if integrations:
             parts.append(untrusted_context_message("integrations", integrations))
-    parts.append(_uploaded_files_context_message(uploaded_files))
+    # Imported here: route_request loads the canonical engine's modules, which
+    # app startup must not. Relies on: one untrusted message listing each
+    # upload's id, name, mime, size and path; None for [].
+    from src.agent_runtime.route_request import uploaded_files_context_message
+
+    parts.append(uploaded_files_context_message(uploaded_files))
     if "edit_image" not in open_items.denied:
         parts.append(_image_edit_hint(attachment_meta))
     return [part for part in parts if part]
@@ -242,6 +242,11 @@ def _email_messages(open_items: OpenItems, saved: Dict[str, Any], owner: str) ->
     if email.get("uid") and not draft_open:
         # A draft being written is the target, as on legacy.
         denied = ", ".join(sorted(EMAIL_READER_DENIED))
+        # Imported here for the same startup reason as route_request.
+        # Relies on: an untrusted message with the reader's uid, folder,
+        # account, subject, sender and body preview; None without a uid.
+        from backend.agent.compact_editor import active_email_context_message
+
         parts += [_text(OPEN_EMAIL_GUIDANCE.format(denied=denied)), active_email_context_message(email)]
     account = (getattr(document, "source_email_account_id", None) if draft_open else None) or email.get("account") or ""
     parts.append(email_style_context(saved, account=str(account).strip(), owner=owner))
