@@ -71,11 +71,12 @@ async function setup() {
     window.applyModelRouteEventState = (await import('/static/js/chatModelProvenance.js')).applyModelRouteEventState;
     window.createTerminalStreamError = (await import('/static/js/chatStreamErrors.js')).createTerminalStreamError;
     window.generatedImageResult = (await import('/static/js/generatedImageResult.js')).generatedImageResult;
+    window.svgifyEmoji = text => text;
     window.addMessage = (0, eval)('(' + addMessage + ')');
     window.resumeStream = (0, eval)('(' + resume + ')');
     window._stickToFallbackRoute = (0, eval)('(' + stickToFallback + ')');
     window.toolDenialHtml = (0, eval)('(' + toolDenial + ')');
-    const cards = new Function(askCards + '\nreturn { renderAskUserCard, resolveAskUserCard, answerChatAsk };')();
+    const cards = new Function(askCards + '\nreturn { toolPresentation, renderAskUserCard, resolveAskUserCard, answerChatAsk };')();
     Object.assign(window, cards);
     window.chatRenderer = { addMessage: window.addMessage, recordSessionMetricsCost: noop, buildSourcesBox, buildFindingsBox, buildRagSourcesBox, toolDenialHtml: window.toolDenialHtml, ...cards };
     let controller;
@@ -466,5 +467,27 @@ test('a resolved ask in history shows the stored deny reason', async () => {
       return document.querySelector('.ask-user-card .ask-user-answer-value')?.textContent;
     });
     assert.equal(answer, 'Deny — not on this machine');
+  } finally { await page.close(); }
+});
+
+test('canonical history places a sealed decision between proposal and execution', async () => {
+  const page = await setup();
+  try {
+    const history = await page.evaluate(() => {
+      const question = 'Allow this exact operation?';
+      const card = { question, kind: 'tool_approval', approval_id: 'p', resolved: 'approve_task',
+        action: { tool: 'manage_notes', digest: 'abc' },
+        options: [{ label: 'Allow once', value: 'approve_task' }, { label: 'Deny', value: 'deny' }] };
+      const meta = { _fromHistory: true, canonical_engine_candidate: true };
+      addMessage('assistant', question, 'test', { ...meta, round_texts: [question],
+        tool_events: [{ round: 1, tool: 'manage_notes', ask_user: card, exit_code: 0 }] });
+      addMessage('assistant', 'Saved', 'test', { ...meta, round_texts: ['Saved'],
+        tool_events: [{ round: 1, tool: 'manage_notes', operation_succeeded: true }] });
+      return [...document.querySelector('#chat-history').children].map(el => [
+        el.classList[0], el.querySelector('.agent-thread-status, .ask-user-answer-value, .body')?.innerText.trim(),
+      ]);
+    });
+    assert.deepEqual(history, [['agent-thread', 'approval requested'], ['ask-user-card', 'Allow once'],
+      ['agent-thread', 'done'], ['msg', 'Saved']]);
   } finally { await page.close(); }
 });

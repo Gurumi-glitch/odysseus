@@ -1,23 +1,24 @@
 """result_events parity (spec #44 Testing Decisions, ticket #53).
 
-The same tool results run through the legacy loop's inline adapter and through
-``result_events.adapt``; the chat UI events and the model-facing tool text must
-match. Results are shaped like the real handlers' (web_tools.WebSearchTool,
+``legacy_result_events.json`` holds what the retired agent loop's inline
+adapter produced for these tool results: the chat UI events and the
+model-facing tool text. ``result_events.adapt`` must still produce the same.
+Results are shaped like the real handlers' (web_tools.WebSearchTool,
 ai_interaction image generation, interaction_tools update_plan, documents).
 """
 
-import asyncio
 import copy
 import json
+from pathlib import Path
 
 import pytest
 
-import src.agent_loop as agent_loop
-import src.tool_capabilities as tool_capabilities
-import src.tool_security as tool_security
 from src.chat_agent import result_events, tools
-from src.tool_execution import format_tool_result
 from src.tool_schemas import function_call_to_tool_block
+
+LEGACY = json.loads(
+    Path(__file__).with_name("legacy_result_events.json").read_text("utf-8")
+)
 
 # The events the legacy adapter emits for one tool result.
 ADAPTER_EVENTS = {
@@ -99,64 +100,6 @@ FIXTURES = {
 }
 
 
-# Legacy only offers these tools in this state.
-LEGACY_LOOP_ARGS = {
-    "update_plan": {"approved_plan": "- [ ] one\n- [ ] two"},
-    "bash": {"workspace": "/tmp"},
-}
-
-
-def _legacy(monkeypatch, steps, **loop_args):
-    """Run the legacy loop over one round of these calls; return its adapter
-    events and the tool texts it sends back to the model."""
-    results = iter([copy.deepcopy(result) for _, result in steps])
-    requests = []
-
-    async def fake_stream(_candidates, messages, **kwargs):
-        requests.append(copy.deepcopy(messages))
-        if len(requests) == 1:
-            calls = [{"id": f"call_{i}", "name": name, "arguments": json.dumps(args)}
-                     for i, ((name, args), _) in enumerate(steps)]
-            yield f'data: {json.dumps({"type": "tool_calls", "calls": calls})}\n\n'
-        else:
-            yield f'data: {json.dumps({"delta": "Done."})}\n\n'
-        yield "data: [DONE]\n\n"
-
-    async def fake_execute(block, *args, **kwargs):
-        return next(results)
-
-    formatted = []
-
-    def spy_format(desc, result):
-        formatted.append(format_tool_result(desc, result))
-        return formatted[-1]
-
-    monkeypatch.setattr(agent_loop, "get_setting", lambda key, default=None: default, raising=False)
-    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None, raising=False)
-    monkeypatch.setattr(agent_loop, "stream_llm_with_fallback", fake_stream, raising=False)
-    monkeypatch.setattr(agent_loop, "execute_tool_block", fake_execute, raising=False)
-    monkeypatch.setattr(agent_loop, "format_tool_result", spy_format)
-    monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda owner: True)
-    # The adapter is under test, not legacy's approval gate.
-    monkeypatch.setattr(tool_capabilities, "TOOL_APPROVAL_GATE_ENABLED", False)
-
-    async def run():
-        return [chunk async for chunk in agent_loop.stream_agent_loop(
-            "https://api.openai.com/v1", "gpt-4o",
-            [{"role": "user", "content": "odysseus release"}],
-            relevant_tools={name for (name, _), _ in steps}, _is_teacher_run=True,
-            forced_tools={name for (name, _), _ in steps}, owner="alice", **loop_args,
-        )]
-
-    events = [json.loads(c[6:]) for c in asyncio.run(run())
-              if c.startswith("data: ") and not c.startswith("data: [DONE]")]
-    # Legacy ends some turns after the tool round (deterministic summaries);
-    # then the formatted result is what it would have sent.
-    model_texts = ([m["content"] for m in requests[1] if m.get("role") == "tool"]
-                   if len(requests) > 1 else formatted)
-    return [e for e in events if e.get("type") in ADAPTER_EVENTS], model_texts
-
-
 def _port(steps):
     events, model_texts, tool_events = [], [], []
     for index, ((name, args), (desc, result)) in enumerate(steps):
@@ -180,16 +123,14 @@ def _comparable(events):
 
 
 @pytest.mark.parametrize("name", sorted(FIXTURES))
-def test_port_matches_the_legacy_adapter(monkeypatch, name):
-    steps = FIXTURES[name]
-    legacy_events, legacy_texts = _legacy(monkeypatch, steps, **LEGACY_LOOP_ARGS.get(name, {}))
-    port_events, port_texts = _port(steps)
+def test_port_matches_the_legacy_adapter(name):
+    port_events, port_texts = _port(FIXTURES[name])
 
-    assert _comparable(port_events) == _comparable(legacy_events)
-    assert port_texts == legacy_texts
+    assert _comparable(port_events) == LEGACY[name]["events"]
+    assert port_texts == LEGACY[name]["model_texts"]
 
 
-def test_fixtures_exercise_every_kept_branch(monkeypatch):
+def test_fixtures_exercise_every_kept_branch():
     kinds = {e["type"] for steps in FIXTURES.values() for e in _port(steps)[0]}
     assert kinds == ADAPTER_EVENTS
 

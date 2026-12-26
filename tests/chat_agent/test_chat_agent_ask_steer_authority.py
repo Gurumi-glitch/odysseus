@@ -39,7 +39,7 @@ class _Query:
         return self
 
     def first(self):
-        return SimpleNamespace(owner="alice")
+        return SimpleNamespace(owner="alice", incarnation="i1")
 
 
 class _Db:

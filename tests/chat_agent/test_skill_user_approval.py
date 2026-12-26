@@ -18,9 +18,8 @@ TOPIC = "rotate the nginx access logs"
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    """Real SkillsManager on a tmp data dir, shared by routes, tools and the legacy loop."""
+    """Real SkillsManager on a tmp data dir, shared by routes and tools."""
     import src.constants as constants
-    from src import agent_loop
 
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -28,8 +27,6 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("ODYSSEUS_SKILL_SEMANTIC_RETRIEVAL", "0")
     prefs = {"skills_enabled": True, "auto_approve_skills": True, "skill_min_confidence": 0.85}
     monkeypatch.setattr(prefs_routes, "_load_for_user", lambda user=None: dict(prefs))
-    agent_loop._cached_base_prompt = None
-    agent_loop._cached_base_prompt_key = None
     sm = SkillsManager(str(data_dir))
     return sm, prefs
 
@@ -76,29 +73,18 @@ def _publish(sm, name, *, internal=False):
                            SkillUpdateRequest(status="published")))
 
 
-def _legacy_prompt_text(owner=OWNER, query=f"please {TOPIC}"):
-    from src.agent_loop import _build_system_prompt
-    out, _ = _build_system_prompt(
-        messages=[{"role": "user", "content": query}], model="test-model",
-        active_document=None, mcp_mgr=None, owner=owner,
-    )
-    return "\n".join(str(m.get("content") or "") for m in out)
-
-
 def _skill(sm, name):
     return next(s for s in sm.load(owner=OWNER) if s["name"] == name)
 
 
-def test_hand_published_inconclusive_skill_is_injected_on_legacy_loop(env):
+def test_hand_published_inconclusive_skill_reaches_the_index(env):
     sm, _prefs = env
     name = _add(sm)
     sm.set_audit(name, "inconclusive", owner=OWNER)
 
     _publish(sm, name)
-    text = _legacy_prompt_text()
 
-    assert f"### {name}" in text
-    assert _skill(sm, name)["uses"] == 1
+    assert name in _index_names(sm)
 
 
 def _manage_skills(args):
@@ -126,7 +112,6 @@ def test_agent_edit_lapses_user_approval(env):
 
     assert name not in _index_names(sm)
     assert _list_states(sm)[name] == "awaiting_audit"
-    assert f"### {name}" not in _legacy_prompt_text()
 
 
 def test_agent_published_skill_waits_for_a_passing_audit(env):
@@ -257,7 +242,6 @@ def test_user_only_skill_is_hidden_from_the_model_but_slash_starts_it(env):
 
     assert "disable-model-invocation: true" in sm.read_skill_md(name, owner=OWNER)
     assert name not in _index_names(sm)
-    assert name not in _legacy_prompt_text()
     assert name not in _manage_skills({"action": "list"}).get("results", "")
     assert name not in _manage_skills({"action": "search", "query": TOPIC}).get("results", "")
     assert "error" in _manage_skills({"action": "view", "name": name})

@@ -1,0 +1,219 @@
+{
+  "bash": {
+    "events": [
+      {
+        "type": "tool_output",
+        "tool": "bash",
+        "command": "echo hi",
+        "output": "hi\n"
+      }
+    ],
+    "model_texts": [
+      "### bash: echo hi\n**stdout:**\n```\nhi\n\n```\n**exit_code:** 0"
+    ]
+  },
+  "calendar_open_inherits_range": {
+    "events": [
+      {
+        "type": "tool_output",
+        "tool": "manage_calendar",
+        "command": "{\"action\": \"list_events\", \"start\": \"2026-09-01\", \"end\": \"2026-10-01\"}",
+        "output": "AI: 2 events",
+        "events": [
+          {
+            "uid": "e1"
+          },
+          {
+            "uid": "e2"
+          }
+        ]
+      },
+      {
+        "type": "ui_control",
+        "data": {
+          "ui_event": "open_panel",
+          "panel": "calendar",
+          "output": "Opening calendar",
+          "exit_code": 0
+        }
+      },
+      {
+        "type": "tool_output",
+        "tool": "ui_control",
+        "command": "open_panel calendar",
+        "output": "Opening calendar",
+        "ui_event": "open_panel",
+        "panel": "calendar",
+        "view": "month",
+        "target_date": "2026-09-01"
+      }
+    ],
+    "model_texts": [
+      "### manage_calendar: list_events\n2 events\n**data:**\n```json\n{\n  \"events\": [\n    {\n      \"uid\": \"e1\"\n    },\n    {\n      \"uid\": \"e2\"\n    }\n  ]\n}\n```",
+      "### ui_control: open_panel\n```\nOpening calendar\n```\n**data:**\n```json\n{\n  \"ui_event\": \"open_panel\",\n  \"panel\": \"calendar\",\n  \"target_date\": \"2026-09-01\",\n  \"view\": \"month\"\n}\n```"
+    ]
+  },
+  "create_document": {
+    "events": [
+      {
+        "type": "doc_stream_open",
+        "title": "plan.md",
+        "language": "markdown"
+      },
+      {
+        "type": "doc_stream_delta",
+        "content": "# Plan\n\nShip the runtime."
+      },
+      {
+        "type": "doc_update",
+        "doc_id": "doc-1",
+        "content": "# Plan\n\nShip the runtime.",
+        "version": 1,
+        "title": "plan.md",
+        "language": "markdown"
+      },
+      {
+        "type": "tool_output",
+        "tool": "create_document",
+        "command": "plan.md",
+        "output": "Document created: \"plan.md\" (v1)",
+        "doc_id": "doc-1",
+        "document_action": "create",
+        "document_title": "plan.md",
+        "document_language": "markdown",
+        "document_version": 1,
+        "document_content": "# Plan\n\nShip the runtime."
+      },
+      {
+        "type": "doc_update",
+        "doc_id": "doc-1",
+        "title": "plan.md",
+        "language": "markdown",
+        "content": "# Plan\n\nShip the runtime.",
+        "version": 1
+      }
+    ],
+    "model_texts": [
+      "### create_document: plan.md\n**content (? chars):**\n```\n# Plan\n\nShip the runtime.\n```\n**data:**\n```json\n{\n  \"language\": \"markdown\"\n}\n```"
+    ]
+  },
+  "draft_email": {
+    "events": [
+      {
+        "type": "tool_output",
+        "tool": "mcp__email__draft_email",
+        "command": "{\"to\": \"bob@example.com\", \"subject\": \"Hi\", \"body\": \"Hello\"}",
+        "output": "Draft saved. Open it: [Hi](#document-0123abcd-4567)",
+        "doc_id": "0123abcd-4567",
+        "document_action": "create",
+        "document_title": "Email draft",
+        "document_language": "email",
+        "document_version": 1,
+        "document_content": ""
+      }
+    ],
+    "model_texts": [
+      "### mcp__email__draft_email\n```\nDraft saved. Open it: [Hi](#document-0123abcd-4567)\n```\n**data:**\n```json\n{\n  \"language\": \"email\"\n}\n```"
+    ]
+  },
+  "generate_image": {
+    "events": [
+      {
+        "type": "tool_output",
+        "tool": "generate_image",
+        "command": "{\"prompt\": \"a lighthouse\"}",
+        "output": "Generated image for: a lighthouse",
+        "image_url": "/api/generated-image/abc.png",
+        "image_id": "img-1",
+        "image_prompt": "a lighthouse",
+        "image_model": "gpt-image-1",
+        "image_size": "1024x1024",
+        "image_quality": "medium"
+      },
+      {
+        "type": "generated_image",
+        "url": "/api/generated-image/abc.png",
+        "image_url": "/api/generated-image/abc.png",
+        "image_id": "img-1",
+        "image_prompt": "a lighthouse",
+        "image_model": "gpt-image-1",
+        "image_size": "1024x1024",
+        "image_quality": "medium"
+      }
+    ],
+    "model_texts": [
+      "### generate_image: a lighthouse\nGenerated image for: a lighthouse\n**data:**\n```json\n{\n  \"image_url\": \"/api/generated-image/abc.png\",\n  \"image_id\": \"img-1\",\n  \"image_prompt\": \"a lighthouse\",\n  \"image_model\": \"gpt-image-1\",\n  \"image_size\": \"1024x1024\",\n  \"image_quality\": \"medium\"\n}\n```"
+    ]
+  },
+  "suggest_document": {
+    "events": [
+      {
+        "type": "doc_suggestions",
+        "doc_id": "doc-1",
+        "suggestions": [
+          {
+            "find": "Ship",
+            "replace": "Release"
+          }
+        ]
+      },
+      {
+        "type": "tool_output",
+        "tool": "suggest_document",
+        "command": "<<<FIND>>>",
+        "output": "",
+        "doc_id": "doc-1",
+        "document_action": "suggest",
+        "document_title": "",
+        "document_language": "",
+        "document_version": null,
+        "document_content": ""
+      }
+    ],
+    "model_texts": [
+      "### suggest_document: doc-1\n**data:**\n```json\n{\n  \"suggestions\": [\n    {\n      \"find\": \"Ship\",\n      \"replace\": \"Release\"\n    }\n  ]\n}\n```"
+    ]
+  },
+  "update_plan": {
+    "events": [
+      {
+        "type": "plan_update",
+        "data": {
+          "plan": "- [x] one\n- [ ] two"
+        }
+      },
+      {
+        "type": "tool_output",
+        "tool": "update_plan",
+        "command": "{\"plan\": \"- [x] one\\n- [ ] two\"}",
+        "output": "Plan updated (1/2 steps complete)."
+      }
+    ],
+    "model_texts": [
+      "### update_plan: 1/2 done\n```\nPlan updated (1/2 steps complete).\n```\n**data:**\n```json\n{\n  \"plan_update\": {\n    \"plan\": \"- [x] one\\n- [ ] two\"\n  }\n}\n```"
+    ]
+  },
+  "web_search": {
+    "events": [
+      {
+        "type": "web_sources",
+        "data": [
+          {
+            "title": "Example",
+            "url": "https://example.com",
+            "snippet": "Example snippet"
+          }
+        ]
+      },
+      {
+        "type": "tool_output",
+        "tool": "web_search",
+        "command": "odysseus release",
+        "output": "Query: odysseus release\n\nSEARCH RESULTS SUMMARY:\n----------\n1. Example — Example snippet\n\n==========\nFETCHED PAGE CONTENT:\npage text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text page text"
+      }
+    ],
+    "model_texts": [
+      "Query: odysseus release\n\nSEARCH RESULTS SUMMARY:\n1. Example — Example snippet"
+    ]
+  }
+}

@@ -13,7 +13,8 @@ from sqlalchemy.orm import sessionmaker
 import src.tool_execution as tool_execution
 import src.tool_security as tool_security
 from core import database
-from src.agent_loop import _compute_final_metrics, _usage_bucket, _usage_bucket_summary
+from src.agent_runtime.round_usage import _usage_bucket, _usage_bucket_summary
+from src.chat_agent.legacy_helpers import _compute_final_metrics
 from src.tool_utils import _truncate
 from tests.chat_agent.test_chat_agent_route import (
     _Harness,
