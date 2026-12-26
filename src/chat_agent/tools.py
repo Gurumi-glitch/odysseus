@@ -19,7 +19,10 @@ from uuid import uuid4
 # every server's disabled_tools from the database on each call, as
 # {server_id: set of server-local tool names}.
 from src.chat_agent.legacy_helpers import _apply_tool_surface_to_schemas
-from src.agent_runtime.authority import OperationGrant, RequestAuthority, _owner as authority_owner
+from src.agent_runtime.authority import (
+    OperationGrant, RequestAuthority, _owner as authority_owner,
+    _owner_created as owner_stamp,
+)
 # Relies on: create_request_authority(prompt, owner=...) carries the grants a
 # task created from the UI is sealed with (seal_task_authority, no parent).
 from src.agent_runtime.authority import create_request_authority
@@ -374,6 +377,9 @@ class ExecutionScope:
     """What a tool call is bound to: the real user, chat and workspace."""
 
     owner: str
+    # The account's creation stamp when the turn started: a same-named account
+    # created later must not inherit the running turn. None without sign-in.
+    owner_created: Optional[float]
     session_id: str
     workspace: Optional[str]
     client_runtime_context: Optional[Dict[str, Any]]
@@ -499,6 +505,7 @@ async def execute(
     authority = RequestAuthority(
         uuid4().hex, authority_owner(scope.owner), scope.session_id, scope.workspace or "",
         (OperationGrant(canonical_tool(block.tool_type)), *_task_prompt_grants(block, scope)),
+        owner_created=scope.owner_created,
     )
     if scope.client_runtime_context is not None:
         authority = replace(authority, backend_resources=seal_backends(

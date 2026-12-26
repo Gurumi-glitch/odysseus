@@ -19,6 +19,7 @@ import src.agent_runtime.canonical_adapter as canonical_adapter
 import src.constants as constants
 import src.foreground_model_routing as foreground_model_routing
 import src.settings as settings
+from core import auth
 from src.chat_agent import loop, store, transcript
 from src.chat_agent.providers import chat_completions, responses
 from core.models import ChatMessage
@@ -290,6 +291,29 @@ async def test_switch_on_agent_turn_streams_and_saves_on_new_runtime(harness):
         {"blocks": [{"type": "text", "text": "Hello!"}]}
     ]
     assert row.metadata["agent_v2"]["provider"] == "openrouter"
+
+
+@pytest.fixture
+def accounts(monkeypatch, tmp_path):
+    """A server with sign-in set up, holding the account that sends."""
+    manager = auth.AuthManager(str(tmp_path / "auth.json"))
+    assert manager.create_user("alice", "correct horse battery", is_admin=True)
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    return manager
+
+
+@pytest.mark.asyncio
+async def test_tools_run_for_a_signed_in_account(harness, accounts):
+    _switch_on()
+    harness.provider_rounds = [
+        _sse_tool_calls(("manage_notes", {"action": "list"})),
+        _sse_events(["Done."]),
+    ]
+
+    _, body = await harness.send(_Request("agent"))
+
+    [output] = [e for e in _data_events(body) if e.get("type") == "tool_output"]
+    assert not output.get("blocked"), output["output"]
 
 
 @pytest.mark.asyncio

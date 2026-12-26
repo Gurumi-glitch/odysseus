@@ -511,6 +511,7 @@ async def run_chat_agent_turn(turn: ChatAgentTurn) -> AsyncGenerator[str, None]:
         tool_schemas, offered = _offered(upfront, catalog, conversation, surface, skills, invoked_tools)
         scope = tools.ExecutionScope(
             owner=turn.owner,
+            owner_created=tools.owner_stamp(tools.authority_owner(turn.owner)),
             session_id=turn.session_id,
             workspace=turn.toggles.workspace,
             client_runtime_context=turn.client_runtime_context,
