@@ -15,10 +15,10 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Seq
 from uuid import uuid4
 
 # Relies on: _apply_tool_surface_to_schemas returns [] for "none" and
-# description-stripped schemas for "compact"; _load_mcp_disabled_map reads
+# description-stripped schemas for "compact"; load_mcp_disabled_map reads
 # every server's disabled_tools from the database on each call, as
 # {server_id: set of server-local tool names}.
-from src.agent_loop import _apply_tool_surface_to_schemas, _load_mcp_disabled_map
+from src.chat_agent.legacy_helpers import _apply_tool_surface_to_schemas
 from src.agent_runtime.authority import OperationGrant, RequestAuthority, _owner as authority_owner
 # Relies on: create_request_authority(prompt, owner=...) carries the grants a
 # task created from the UI is sealed with (seal_task_authority, no parent).
@@ -36,7 +36,7 @@ from src.turn_contract import FAMILY_TOOLS, canonical_tool
 from src.chat_agent.permissions import mcp_server, task_args
 # Relies on: False only for the legacy text-only Qwen tool routers, which
 # reject image parts.
-from src.agent_loop import _allow_visual_tool_evidence_for_model
+from src.chat_agent.legacy_helpers import _allow_visual_tool_evidence_for_model
 from src.prompt_security import untrusted_context_message
 # Relies on: _load_for_user(owner) returns a copy of that user's prefs, {} when
 # there are none (so a missing toggle means on, as legacy reads it).
@@ -46,7 +46,7 @@ from routes.prefs_routes import _load_for_user
 # which callers check themselves (slash keeps user-only skills).
 from services.memory.skills import is_usable
 # get_mcp_manager: the process-wide MCP manager, None before startup.
-from src.tool_utils import get_mcp_manager
+from src.tool_utils import get_mcp_manager, load_mcp_disabled_map
 
 # Rare built-ins the model finds with tool search instead of seeing upfront
 # (#27, ADR 0003). The split is this one table.
@@ -205,7 +205,7 @@ def deferred_catalog(denied: Iterable[str], *, include_mcp: bool) -> List[Dict[s
         # mcp__<server_id>__<tool> and skips disabled_map's tools and the
         # internal Python servers.
         catalog += [
-            schema for schema in manager.get_all_openai_schemas(_load_mcp_disabled_map())
+            schema for schema in manager.get_all_openai_schemas(load_mcp_disabled_map())
             if mcp_server(schema_name(schema)) not in _CATALOG_EXCLUDED_MCP_SERVERS
             and schema_name(schema) not in denied
         ]

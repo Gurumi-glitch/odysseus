@@ -26,7 +26,7 @@ from core.models import ChatMessage
 # note_id/note_title and calendar "events" when the tool returned them), and
 # returns the text with the matching titles turned into #note-/#email-/#event-
 # links, leaving lines that already hold such a link alone.
-from src.agent_loop import (
+from src.chat_agent.legacy_helpers import (
     _linkify_calendar_titles_from_tool_events,
     _linkify_email_titles_from_tool_events,
     _linkify_note_titles_from_tool_events,

@@ -6,6 +6,7 @@ asserts what the browser sees (events, headers) and what is saved.
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ import pytest
 
 import routes.chat_agent_routes as chat_agent_routes
 import routes.chat_routes as chat_routes
+import src.agent_runtime.canonical_adapter as canonical_adapter
 import src.constants as constants
 import src.foreground_model_routing as foreground_model_routing
 import src.settings as settings
@@ -48,6 +50,10 @@ class _EmptyQuery:
 class _EmptyDb:
     def query(self, *args, **kwargs):
         return _EmptyQuery()
+
+    def connection(self):
+        # Where the route looks up the chat's project: no table, no project.
+        return SimpleNamespace(connection=sqlite3.connect(":memory:"))
 
     def close(self):
         return None
@@ -210,7 +216,6 @@ class _Harness:
             "SessionLocal": _EmptyDb,
             "_is_image_generation_session": lambda *a, **k: False,
             "stream_llm_with_fallback": fake_legacy_chat,
-            "stream_agent_loop": fake_legacy_agent,
             "save_assistant_response": lambda *a, **k: None,
             "run_post_response_tasks": lambda *a, **k: None,
             "estimate_tokens": lambda messages: 10,
@@ -219,6 +224,9 @@ class _Harness:
             monkeypatch.setattr(chat_routes, name, value)
             if hasattr(chat_agent_routes, name):
                 monkeypatch.setattr(chat_agent_routes, name, value)
+        monkeypatch.setattr(
+            canonical_adapter, "stream_application_turn", fake_legacy_agent,
+        )
         monkeypatch.setattr(
             foreground_model_routing, "_load_policy_preferences", lambda owner=None: {},
         )

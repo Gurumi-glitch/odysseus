@@ -18,14 +18,16 @@ def approval_stream(monkeypatch):
     issued = []
 
     @with_request_authority
-    async def _stream(url, model, messages, *, request_authority=None, **kwargs):
+    async def _stream(endpoint_url, model, messages, *, request_authority=None, **kwargs):
         issued.append(_approval(len(issued) + 1))
         yield "data: " + json.dumps({
             "type": "tool_output", "tool": "manage_mcp",
             "output": "Waiting for an exact user approval.", "ask_user": issued[-1],
         })
 
-    monkeypatch.setattr("src.agent_loop.stream_agent_loop", _stream)
+    monkeypatch.setattr(
+        "src.agent_runtime.canonical_adapter.stream_application_turn", _stream,
+    )
     return issued
 
 

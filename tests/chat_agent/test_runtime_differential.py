@@ -1,4 +1,7 @@
-"""Differential test: the legacy loop is the oracle for the new runtime's stream.
+"""Differential test: the legacy runtime is the oracle for the new one's stream.
+
+"Legacy" is upstream's canonical engine (``src/agent_runtime``), what a chat
+runs on while the switch is off.
 
 Both runtimes are driven through POST /api/chat_stream with the same scripted
 provider on the wire (they share ``src.llm_core._get_http_client``) and the same
@@ -15,11 +18,12 @@ import json
 import pytest
 
 import routes.chat_routes as chat_routes
-import src.agent_loop as agent_loop
+import src.agent_runtime.canonical_adapter as canonical_adapter
 import src.llm_core as llm_core
 import src.tool_capabilities as tool_capabilities
 import src.tool_execution as tool_execution
 import src.tool_security as tool_security
+import src.tool_utils as tool_utils
 from src.chat_agent import store
 from src.chat_agent.providers import chat_completions
 from core.models import ChatMessage
@@ -31,7 +35,7 @@ from tests.chat_agent.test_chat_agent_route import (
     _sse_tool_calls,
 )
 
-REAL_LEGACY_LOOP = chat_routes.stream_agent_loop
+REAL_LEGACY_STREAM = canonical_adapter.stream_application_turn
 
 # Legacy-only event types and (type, field) pairs, each with why it is allowed.
 # APPROVED: deliberate, nothing in the chat UI reads it.
@@ -39,24 +43,31 @@ REAL_LEGACY_LOOP = chat_routes.stream_agent_loop
 # suite stays green while the gap is open. Fix it, then delete the entry.
 # An entry no scenario produces any more is stale and fails
 # test_every_listed_difference_still_occurs, so the lists only shrink by hand.
+_NO_UI_READER = "receipt detail of the legacy engine; no UI reader"
 APPROVED = {
-    "turn_contract": "request authority / turn contract are legacy-only (ADR 0001, 0005); no UI reader",
-    "tool_resolution_audit": "legacy tool-routing diagnostics; no UI reader",
-    "tool_routing_audit": "legacy tool-routing diagnostics; no UI reader",
-    ("delta", "round"): "no UI reader on delta events",
-    ("delta", "render_owner"): "absent means 'streamed' (static/js/turnRendering.js accepts)",
-    ("tool_start", "tool_call_id"): "new runtime sends call_id instead (spec #44); no UI reader",
-    ("tool_output", "tool_call_id"): "new runtime sends call_id instead (spec #44); no UI reader",
-    ("tool_output", "action_receipt"): "dropped by the result_events port; no UI reader",
-    ("tool_output", "ask_user"): "legacy repeats the card on tool_output; chat.js reads the ask_user event, "
-                                 "which the new runtime sends, and the card is saved on the tool event (#139)",
+    "turn_contract": "request authority / turn contract are legacy-only "
+                     "(ADR 0001, 0005); no UI reader",
+    ("delta", "render_owner"): "absent means 'streamed' "
+                               "(static/js/turnRendering.js accepts)",
+    ("tool_start", "tool_call_id"): "new runtime sends call_id instead "
+                                    "(spec #44); no UI reader",
+    ("tool_output", "tool_call_id"): "new runtime sends call_id instead "
+                                     "(spec #44); no UI reader",
+    ("tool_output", "ask_user"): "legacy repeats the card on tool_output; "
+                                 "chat.js reads the ask_user event, which the "
+                                 "new runtime sends, and the card is saved on "
+                                 "the tool event (#139)",
+    ("tool_output", "operation_succeeded"): "toolPresentation falls back to "
+                                            "exit_code, which the new runtime "
+                                            "sets to 0 only on success",
+    ("tool_output", "desc"): _NO_UI_READER,
+    ("tool_output", "round"): _NO_UI_READER,
+    ("tool_output", "execution_path"): _NO_UI_READER,
+    ("tool_output", "subprocess_exit_code"): _NO_UI_READER,
+    ("tool_output", "durable_effect_verified"): _NO_UI_READER,
 }
-KNOWN_GAPS = {
-    ("final_response", "render_owner"): "legacy ends its turn at the question and marks that reply as "
-                                        "replacing the turn; the new runtime's reply comes after the answer. "
-                                        "chatRenderer.js and chat.js read it to replace the streamed turn (#139)",
-    ("final_response", "replacement_scope"): "same as final_response.render_owner (#139)",
-}
+KNOWN_GAPS = {}
+
 
 def _sse_reasoning_tool_call(reasoning, call):
     """A scripted round whose `reasoning` delta comes before one tool call."""
@@ -92,6 +103,7 @@ SCENARIOS = {
         "user_row_id": "user-row-7",
     },
     "web_search_round": {
+        "message": "web search the odysseus release",
         "request": {"allow_web_search": "true"},
         "rounds": [
             _sse_tool_calls(("web_search", {"query": "odysseus release"})),
@@ -100,6 +112,7 @@ SCENARIOS = {
         "results": {"web_search": {"output": "Odysseus 2.0 shipped.", "exit_code": 0}},
     },
     "reasoning_tool": {
+        "message": "web search the odysseus release",
         "request": {"allow_web_search": "true"},
         "rounds": [
             _sse_reasoning_tool_call("Need to search.", ("web_search", {"query": "odysseus release"})),
@@ -108,6 +121,7 @@ SCENARIOS = {
         "results": {"web_search": {"output": "Odysseus 2.0 shipped.", "exit_code": 0}},
     },
     "ask_user_plus_tool": {
+        "message": "add a note to buy milk, ask me which list",
         "request": {"interactive": "false"},
         "rounds": [
             _sse_tool_calls(
@@ -148,12 +162,21 @@ def _differences(legacy_events, new_events):
 
 
 async def _run(monkeypatch, tmp_path, runtime, scenario):
-    """One turn on one runtime. Relies on _Harness stubbing only the legacy loop
+    """One turn on one runtime. Relies on _Harness stubbing only the legacy stream
     (restored here) and routing every provider request through its one mock client."""
     harness = _Harness(monkeypatch, tmp_path / runtime)
-    monkeypatch.setattr(chat_routes, "stream_agent_loop", REAL_LEGACY_LOOP)
+    if "message" in scenario:
+        # The legacy engine offers no tools to a bare greeting.
+        harness.context.current["content"] = scenario["message"]
+        monkeypatch.setattr(
+            chat_routes, "coerce_message_and_session",
+            lambda *a, **k: (scenario["message"], "session-1"),
+        )
+    monkeypatch.setattr(
+        canonical_adapter, "stream_application_turn", REAL_LEGACY_STREAM,
+    )
     monkeypatch.setattr(llm_core, "_get_http_client", chat_completions._get_http_client)
-    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None, raising=False)
+    monkeypatch.setattr(tool_utils, "get_mcp_manager", lambda: None)
     monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda owner: True)
     # Approval gates differ by design (ADR 0001); the stream contract is under test.
     monkeypatch.setattr(tool_capabilities, "TOOL_APPROVAL_GATE_ENABLED", False)

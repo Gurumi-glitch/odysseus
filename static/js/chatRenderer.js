@@ -3067,7 +3067,33 @@ export function removeAskUserCards(root) {
   });
 }
 
-function _markAskUserAnswered(card, text) {
+// chat_agent tool events name their own status (spec #44, Transcript).
+function _chatAgentToolPresentation(status) {
+  if (status === 'done') return { className: '', icon: '✓', label: 'done', ok: true };
+  if (status === 'pending') return { className: '', icon: '▶', label: 'pending', ok: false };
+  return { className: ' error', icon: '✗', label: String(status), ok: false };
+}
+
+// A decision ends a pause. Only a separate operation result can report success.
+export function toolPresentation(event) {
+  if (typeof event.status === 'string') return _chatAgentToolPresentation(event.status);
+  const card = event.ask_user;
+  if (card?.kind === 'tool_approval' || event.approval_required) {
+    return { className: ' approval', icon: '?', label: 'approval requested', ok: false };
+  }
+  if (event.deferred) {
+    return { className: ' approval', icon: '…', label: 'deferred', ok: false };
+  }
+  const uncertain = event.operation_settlement === 'unverified' || event.effect_uncertain;
+  const ok = !uncertain && !event.blocked && !event.error
+    && event.execution_attempted !== false && event.operation_settlement !== 'refused_before_entry'
+    && (event.operation_succeeded === true
+      || (event.operation_succeeded == null && (event.exit_code === 0 || event.exit_code == null)));
+  if (ok) return { className: '', icon: '✓', label: 'done', ok: true };
+  return { className: ' error', icon: '✗', label: uncertain ? 'unverified' : event.blocked ? 'denied' : 'failed', ok: false };
+}
+
+function _markAskUserAnswered(card, text, caption = 'Answered') {
   if (!card || card.classList.contains('ask-user-answered')) return;
   const answer = String(text || '').trim();
   card.classList.add('ask-user-answered');
@@ -3080,7 +3106,7 @@ function _markAskUserAnswered(card, text) {
   row.className = 'ask-user-answer';
   const label = document.createElement('span');
   label.className = 'ask-user-answer-label';
-  label.textContent = 'Answered';
+  label.textContent = caption;
   const value = document.createElement('span');
   value.className = 'ask-user-answer-value';
   value.innerHTML = svgifyEmoji(uiModule.esc(answer || 'Sent'));
@@ -3092,7 +3118,11 @@ function _markAskUserAnswered(card, text) {
 function _answerAskUserCards(root, text) {
   const scope = root || document.getElementById('chat-history') || document;
   scope.querySelectorAll('.ask-user-card:not(.ask-user-answered)').forEach((node) => {
-    _markAskUserAnswered(node, text);
+    if (node.dataset.askUserKind === 'tool_approval') {
+      _markAskUserAnswered(node, 'No longer available', 'Approval');
+    } else {
+      _markAskUserAnswered(node, text);
+    }
   });
 }
 
@@ -3205,7 +3235,7 @@ function _handleAskUserShortcut(event) {
   if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
 
   const focusedCard = document.activeElement?.closest?.('.ask-user-card') || null;
-  const mainCard = document.querySelector('#chat-history .ask-user-card');
+  const mainCard = document.querySelector('#chat-history .ask-user-card:not(.ask-user-answered)');
   const compareCards = document.querySelectorAll('.compare-pane .ask-user-card');
   const card = focusedCard || mainCard || (compareCards.length === 1 ? compareCards[0] : null);
   if (!card) return;
@@ -3235,7 +3265,9 @@ export function renderAskUserCard(payload, options) {
   // cards keep their composer / approval-event paths and stay hidden once
   // resolved.
   const chatAsk = renderOptions.runtime === CHAT_AGENT_RUNTIME && !!aq.ask_id;
-  if (aq.resolved && !chatAsk) return null;
+  const isToolApproval = aq.kind === 'tool_approval' && !!aq.approval_id;
+  const historical = isToolApproval && !chatAsk && renderOptions.history;
+  if (aq.resolved && !chatAsk && !historical) return null;
   const opts = Array.isArray(aq.options) ? aq.options : [];
   const chatBox = renderOptions.root || document.getElementById('chat-history');
   const onSubmit = typeof renderOptions.onSubmit === 'function'
@@ -3250,7 +3282,6 @@ export function renderAskUserCard(payload, options) {
   card.setAttribute('role', 'group');
   card.tabIndex = -1;
   const multi = !!aq.multi;
-  const isToolApproval = aq.kind === 'tool_approval' && !!aq.approval_id;
   card.dataset.askUserKind = isToolApproval ? 'tool_approval' : 'question';
   if (chatAsk) {
     card.dataset.askId = String(aq.ask_id);
@@ -3290,6 +3321,14 @@ export function renderAskUserCard(payload, options) {
     ].filter(Boolean).join('\n');
     action.style.whiteSpace = 'pre-wrap';
     card.appendChild(action);
+  }
+
+  if (historical && (aq.resolved || aq.available !== true)) {
+    const choice = opts.find(option => option?.value === aq.resolved);
+    if (aq.resolved && choice) _markAskUserAnswered(card, choice.label);
+    else _markAskUserAnswered(card, 'No longer available', 'Approval');
+    chatBox.appendChild(card);
+    return card;
   }
 
   const list = document.createElement('div');
@@ -3551,8 +3590,12 @@ export function addMessage(role, content, modelName, metadata) {
     ) {
       let roundTexts = metadata.round_texts || [];
       const toolEvents = metadata.tool_events || [];
-      const replacesTurn = metadata.replacement_scope === 'turn'
-        && ['structured', 'streamed'].includes(metadata.render_owner);
+      const approval = toolEvents.find(ev => ev.ask_user?.kind === 'tool_approval')?.ask_user;
+      const isQuestion = approval?.approval_id && approval.options?.length >= 2
+        && typeof textRaw === 'string' && textRaw.trim() === approval.question;
+      const replacesTurn = (metadata.replacement_scope === 'turn'
+        && ['structured', 'streamed'].includes(metadata.render_owner))
+        || (metadata.canonical_engine_candidate && roundTexts.length <= 1);
       if (agentRuntimeRow) {
         roundTexts = metadata.edited ? [typeof textRaw === 'string' ? textRaw : ''] : [...roundTexts];
         // A Shorter/Simpler rewrite is stored as the chosen variant (rewriteWith
@@ -3597,6 +3640,9 @@ export function addMessage(role, content, modelName, metadata) {
         && textRaw !== roundTexts[0]
       ) {
         roundTexts = [textRaw];
+      }
+      if (isQuestion) {
+        roundTexts = roundTexts.map(text => text?.trim() === approval.question ? '' : text);
       }
       const roundModels = metadata.round_models || [];
       const roundEndpointIds = metadata.round_endpoint_ids || [];
@@ -3718,16 +3764,15 @@ export function addMessage(role, content, modelName, metadata) {
             box.appendChild(threadWrap);
           }
           for (const ev of roundTools) {
-            if (ev.ask_user && !ev.ask_user.resolved) pendingAskUser = ev.ask_user;
-            else if (ev.ask_user && metadata.runtime === CHAT_AGENT_RUNTIME) {
+            if (ev.ask_user && metadata.runtime === CHAT_AGENT_RUNTIME) {
               // Answered and expired asks stay in the timeline, read-only (#60).
-              renderAskUserCard(ev.ask_user, { runtime: metadata.runtime, focus: false, scroll: false });
+              if (!ev.ask_user.resolved) pendingAskUser = ev.ask_user;
+              else renderAskUserCard(ev.ask_user, { runtime: metadata.runtime, focus: false, scroll: false });
+            } else if (ev.ask_user && (!ev.ask_user.resolved || ev.ask_user.kind === 'tool_approval')) {
+              pendingAskUser = ev.ask_user;
             }
-            // chat_agent events carry status (done | failed | denied | cancelled |
-            // pending, spec #44 Transcript); legacy ones only an exit code.
-            const evStatus = ev.status || ((ev.exit_code === 0 || ev.exit_code == null) ? 'done' : 'failed');
-            const ok = evStatus === 'done';
-            const evIcon = ok ? '✓' : evStatus === 'pending' ? '▶' : '✗';
+            const status = toolPresentation(ev);
+            const ok = status.ok;
             let outHtml = toolDenialHtml(ev);
             const evDenied = !!outHtml;
             if (!evDenied && !_suppressRawToolOutput(ev.tool, ok) && ev.output && ev.output.trim()) {
@@ -3765,14 +3810,14 @@ export function addMessage(role, content, modelName, metadata) {
             }
             const node = document.createElement('div');
             const browserTool = _isPrivateBrowserTool(ev.tool);
-            node.className = 'agent-thread-node' + (ok || evStatus === 'pending' ? '' : ' error') + (browserTool ? ' open browser-preview-node' : evDenied ? ' open' : '');
+            node.className = 'agent-thread-node' + status.className + (browserTool ? ' open browser-preview-node' : evDenied ? ' open' : '');
             // Hide raw JSON for high-level app tools and diffs; show the same
             // compact command summary that live streaming uses.
             const evToolInfo = _toolDisplayInfo(ev.tool, ev.command, ev);
             const evHeaderAction = evToolInfo.headerActionHtml || '';
             const evToolIcon = renderToolIcon(ev.tool, ev.command, ev);
             const evCmdHtml = browserTool ? '' : (evToolInfo.commandHtml || ((ev.command && !(ev.diff && ev.diff.text)) ? `<pre class="agent-thread-cmd">${esc(ev.command)}</pre>` : ''));
-            node.innerHTML = `<div class="agent-thread-dot"></div><div class="agent-thread-header"><span class="agent-thread-icon">${evIcon}</span>${evToolIcon}<span class="agent-thread-tool">${esc(evToolInfo.label || ev.tool)}</span>${evHeaderAction}<span class="agent-thread-status">${esc(evStatus)}</span><span class="agent-thread-chevron" aria-hidden="true"></span></div><div class="agent-thread-content">${evCmdHtml}${outHtml}${evDiffHtml}</div>`;
+            node.innerHTML = `<div class="agent-thread-dot"></div><div class="agent-thread-header"><span class="agent-thread-icon">${status.icon}</span>${evToolIcon}<span class="agent-thread-tool">${esc(evToolInfo.label || ev.tool)}</span>${evHeaderAction}<span class="agent-thread-status">${status.label}</span><span class="agent-thread-chevron" aria-hidden="true"></span></div><div class="agent-thread-content">${evCmdHtml}${outHtml}${evDiffHtml}</div>`;
             // Click handling is delegated globally \u2014 see chat.js init.
             threadWrap.appendChild(node);
           }
@@ -3829,7 +3874,7 @@ export function addMessage(role, content, modelName, metadata) {
         // Session history is rendered oldest-to-newest.  A later user message
         // removes this card; if there is none, the pending choice survives a
         // refresh.  Avoid stealing focus while the history is loading.
-        renderAskUserCard(pendingAskUser, { runtime: metadata.runtime, focus: false, scroll: false });
+        renderAskUserCard(pendingAskUser, { runtime: metadata.runtime, history: true, focus: false, scroll: false });
       }
       return lastWrap;
     }
@@ -4257,6 +4302,7 @@ const chatRenderer = {
   safeDisplayImageSrc,
   toolDenialHtml,
   removeAskUserCards,
+  toolPresentation,
   renderAskUserCard,
   resolveAskUserCard,
   answerChatAsk,

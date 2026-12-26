@@ -798,7 +798,21 @@ _APP_API_SECRET_GET_PREFIXES = (
     "/api/email/oauth",     # OAuth sign-in flow
     "/api/webhooks",        # chat-service webhook URLs embed their token
     "/api/prefs",           # account settings that include credentials
+    "/api/vault",           # vault credentials and session state
+    "/api/users",           # account administration
+    "/api/admin",           # admin one-shots
+    "/api/shell",           # host shell
+    "/api/import",          # bulk restore
+    "/api/backup/restore",  # bulk restore
 )
+
+
+def _matches_app_api_prefix(candidate: str, prefix: str) -> bool:
+    """Case-insensitive prefix match that ends on a path segment."""
+    path = candidate.rstrip("/").lower()
+    wanted = prefix.rstrip("/").lower()
+    return path == wanted or path.startswith(wanted + "/")
+
 
 # Non-GET routes app_api may send, as route templates ({param} = one segment).
 # Gallery organisation is ordinary owner-scoped user data with no named tool;
@@ -846,12 +860,13 @@ _APP_API_REFUSAL_HINTS = (
 def _app_api_refusal(method: str, path: str) -> Optional[str]:
     """Why app_api refuses `method path` (the routed path), or None to send it."""
     if method == "GET":
-        if not path.startswith(_APP_API_SECRET_GET_PREFIXES):
+        if not any(_matches_app_api_prefix(path, prefix)
+                   for prefix in _APP_API_SECRET_GET_PREFIXES):
             return None
     elif any(method == m and pattern.fullmatch(path) for m, pattern in _APP_API_WRITE_PATTERNS):
         return None
     for prefix, hint in _APP_API_REFUSAL_HINTS:
-        if path.startswith(prefix):
+        if _matches_app_api_prefix(path, prefix):
             return hint
     return (f"Path blocked for safety: {method} {path}. Sensitive endpoints and writes outside "
             "the app_api allowlist are off-limits; use the named tool for that domain.")
@@ -948,6 +963,11 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
             break
         decoded = nxt
     if any(ch in decoded for ch in ("?", "#", "\\")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        return {"error": f"Invalid encoded app_api path: {raw_path}", "exit_code": 1}
+    # The decoded form is what the checks below see and what is sent, and the
+    # server decodes it once more. A path that is still encoded after the loop
+    # would be checked as one route and served as another.
+    if unquote(decoded) != decoded:
         return {"error": f"Invalid encoded app_api path: {raw_path}", "exit_code": 1}
     if not decoded.startswith("/"):
         decoded = "/" + decoded

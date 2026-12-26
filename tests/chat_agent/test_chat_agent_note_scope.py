@@ -13,7 +13,9 @@ import pytest
 import routes.chat_routes as chat_routes
 from core.database import Note
 from core.note_agent_scope import NoteEditScope, current_note_edit_scope
-from tests.chat_agent.test_chat_agent_route import _Harness, _Request, _switch_on
+from tests.chat_agent.test_chat_agent_route import (
+    _EmptyDb, _Harness, _Request, _switch_on,
+)
 
 NOTE = Note(id="note-1", owner="alice", title="Plan", content="- [ ] ship it")
 SCOPE = NoteEditScope(session_id="session-1", note_id=NOTE.id)
@@ -36,7 +38,7 @@ class _Rows:
         return self.rows
 
 
-class _NoteDb:
+class _NoteDb(_EmptyDb):
     def query(self, model, *args):
         return _Rows([NOTE] if model is Note else [])
 
